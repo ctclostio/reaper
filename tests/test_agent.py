@@ -192,8 +192,7 @@ def test_stopped_phase_leaves_no_server_behind(tmp_path, fake_cli, monkeypatch, 
     if interrupt:
         signal.signal(signal.SIGALRM, signal.default_int_handler)
         signal.setitimer(signal.ITIMER_REAL, 1)
-        with pytest.raises(KeyboardInterrupt):
-            run_phase(tmp_path)
+        assert run_phase(tmp_path).problems == ["recon phase: interrupted"]
     else:
         assert "timed out" in run_phase(tmp_path).problems[0]
     pid = (tmp_path / "work" / "pid").read_text()
@@ -201,6 +200,17 @@ def test_stopped_phase_leaves_no_server_behind(tmp_path, fake_cli, monkeypatch, 
     while running(pid) and time.time() < deadline:
         time.sleep(0.05)
     assert not running(pid)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs setitimer")
+def test_ctrl_c_ends_the_scan_but_keeps_its_findings(tmp_path, fake_cli, monkeypatch):
+    monkeypatch.setattr(agent.tempfile, "tempdir", str(tmp_path))
+    calls = fake_cli(record(finding()) + "\nsys.stdout.flush(); time.sleep(60)")
+    signal.signal(signal.SIGALRM, signal.default_int_handler)
+    signal.setitimer(signal.ITIMER_REAL, 1.5)
+    state = agent.run_scan(ScanConfig(TARGET, max_requests=50))
+    assert [f.title for f in state.findings] == ["Verbose errors"]
+    assert (len(calls()), state.problems) == (1, ["recon phase: interrupted", "later phases: not run"])
 
 
 def running(pid):

@@ -189,6 +189,11 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
     except subprocess.TimeoutExpired:
         problem = f"timed out after {PHASE_TIMEOUT}s"
         print(f"  [Phase timed out after {PHASE_TIMEOUT}s]")
+    except KeyboardInterrupt:
+        # Keep what was recorded so far; run_scan starts no further phase
+        problem = "interrupted"
+        state.interrupted = True
+        print("\n  [Interrupted]")
     except Exception as e:
         problem = f"could not run the AI CLI ({type(e).__name__})"
         print(f"  [Error: {e}]")
@@ -263,6 +268,10 @@ def run_scan(config: ScanConfig) -> ScanState:
             state.problems.append(f"{phase_name} phase: skipped, request limit reached")
             continue
         state = run_phase(phase_name, prompt, config, state, work_dir)
+        if state.interrupted:
+            if phase_name != phases[-1][0]:
+                state.problems.append("later phases: not run")
+            break
 
     elapsed = time.time() - start
     print(f"\n{'='*60}")
