@@ -103,6 +103,16 @@ def main():
         print("Scan cancelled.")
         sys.exit(0)
 
+    # Fail before the scan, not after it, if the report can't be saved
+    try:
+        os.makedirs(config.output_dir, exist_ok=True)
+    except OSError as e:
+        print(f"[!] Cannot create output directory: {e}")
+        sys.exit(1)
+    if not os.access(config.output_dir, os.W_OK | os.X_OK):
+        print(f"[!] Output directory is not writable: {config.output_dir}")
+        sys.exit(1)
+
     # Run scan
     start_time = time.time()
     state = run_scan(config)

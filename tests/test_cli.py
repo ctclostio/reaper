@@ -76,3 +76,12 @@ def test_closed_stdin_cancels_without_a_traceback(reaper):
     assert result.returncode == 1
     assert "Scan cancelled." in result.stdout
     assert "Traceback" not in result.stderr
+
+
+def test_unusable_output_directory_stops_before_the_scan(reaper, tmp_path):
+    not_a_dir = tmp_path / "file"
+    not_a_dir.touch()
+    result = reaper(TARGET, "--output", str(not_a_dir), stdin="y\n")
+    assert result.returncode == 1
+    assert "Cannot create output directory" in result.stdout
+    assert "PHASE" not in result.stdout
