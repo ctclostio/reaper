@@ -21,7 +21,17 @@ AI Agent → MCP Server → HTTP requests → Target
 
 - Python 3.10+
 - [AI CLI](https://www.npmjs.com/package/@anthropic-ai/claude-code) installed and authenticated
-- `pip install -r requirements.txt`
+- The Python packages in `requirements.txt` (see Install)
+
+## Install
+
+The repository folder is itself the `reaper` Python package, so keep the folder name `reaper` and run the commands from the folder that contains it, not from inside it:
+
+```bash
+git clone https://github.com/ctclostio/reaper.git
+pip install -r reaper/requirements.txt
+python -m reaper --help
+```
 
 ## Usage
 
