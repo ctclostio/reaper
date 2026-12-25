@@ -56,10 +56,10 @@ python -m reaper <target-url> [options]
 python -m reaper http://localhost:3000
 
 # Scan with higher request budget
-python -m reaper http://target.com --max-requests 500
+python -m reaper https://staging.example.com --max-requests 1000
 
-# Restrict scope to specific paths
-python -m reaper http://target.com --scope http://target.com/api http://target.com/app
+# Restrict scope to specific paths (the target URL must be inside the scope)
+python -m reaper https://staging.example.com/app/ --scope https://staging.example.com/app/ https://staging.example.com/api/
 ```
 
 ## MCP Tools
