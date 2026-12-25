@@ -67,3 +67,9 @@ def test_agent_only_gets_the_tools_of_its_phase(tmp_path, fake_cli):
     assert argv[argv.index("--tools") + 1] == ""
     allowed = argv[argv.index("--allowed-tools") + 1].split(",")
     assert allowed == [f"mcp__reaper__{t}" for t in agent.PHASE_TOOLS["recon"]]
+
+
+def test_cli_runs_in_the_working_directory(tmp_path, fake_cli):
+    fake_cli("(phase_dir / 'cwd').write_text(str(pathlib.Path.cwd()))\n" + OK)
+    run_phase(tmp_path)
+    assert (tmp_path / "work" / "cwd").read_text() == str((tmp_path / "work").resolve())

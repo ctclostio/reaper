@@ -103,6 +103,7 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
             timeout=600,  # 10 minute timeout per phase
             encoding="utf-8",
             errors="replace",
+            cwd=work_dir,  # keep the current folder's CLAUDE.md out of the agent's context
         )
 
         if result.returncode != 0:
