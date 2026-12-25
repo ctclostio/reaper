@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from urllib.parse import urlencode, urlparse, urljoin
+from urllib.parse import urlencode
 from typing import Any
 
 import httpx
 from bs4 import BeautifulSoup
+
+from ..scope import join_url
 
 
 MAX_BODY_LENGTH = 5000
@@ -115,14 +117,14 @@ async def crawl_page(inputs: dict, *, config, state) -> dict:
     # Extract links
     links = set()
     for a in soup.find_all("a", href=True):
-        href = urljoin(base_url, a["href"])
+        href = join_url(base_url, a["href"])
         if config.is_in_scope(href):
             links.add(href)
 
     # Extract forms
     forms = []
     for form in soup.find_all("form"):
-        action = urljoin(base_url, form.get("action", ""))
+        action = join_url(base_url, form.get("action", ""))
         method = form.get("method", "GET").upper()
         fields = []
         for inp in form.find_all(["input", "textarea", "select"]):
@@ -136,7 +138,7 @@ async def crawl_page(inputs: dict, *, config, state) -> dict:
     # Extract script sources
     scripts = []
     for s in soup.find_all("script", src=True):
-        scripts.append(urljoin(base_url, s["src"]))
+        scripts.append(join_url(base_url, s["src"]))
 
     # Extract meta tags
     meta = []

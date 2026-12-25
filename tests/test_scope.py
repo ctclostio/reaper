@@ -260,3 +260,26 @@ def test_check_tls_does_not_connect_out_of_scope(monkeypatch, where):
     assert not connect.called
     assert "no network" in run("https://target.test/")["error"]
     assert connect.call_args.args[0] == ("target.test", 443)
+
+
+@pytest.mark.parametrize("where", ["mcp_server", "http_tools"])
+def test_crawl_survives_unparsable_links(monkeypatch, where):
+    page = '<a href="http://[x">a</a><a href="/ok">b</a><form action="http://[y"></form><script src="http://[z"></script>'
+
+    async def fake_request(*args, **kwargs):
+        return {"status_code": 200, "headers": {}, "body": page, "url": "http://target.test/"}
+
+    if where == "mcp_server":
+        module = _load_mcp_server()
+        monkeypatch.setattr(module, "SCOPE", "http://target.test")
+        crawl = module._dispatch("crawl_page", {"url": "http://target.test/"})
+    else:
+        pytest.importorskip("httpx")
+        module = importlib.import_module("reaper.tools.http_tools")
+        crawl = module.crawl_page({"url": "http://target.test/"}, config=ScanConfig("http://target.test"), state=None)
+    monkeypatch.setattr(module, "_make_request", fake_request)
+
+    result = asyncio.run(crawl)
+    assert result["links"] == ["http://target.test/ok"]
+    assert result["forms"][0]["action"] == "http://[y"
+    assert result["scripts"] == ["http://[z"]

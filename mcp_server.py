@@ -8,7 +8,7 @@ import ssl
 import socket
 import threading
 import http.client
-from urllib.parse import urljoin, urlencode, urlparse
+from urllib.parse import urlencode, urlparse
 from pathlib import Path
 
 import urllib.request
@@ -19,9 +19,9 @@ from mcp.server.stdio import stdio_server
 from mcp.types import Tool, TextContent
 
 try:
-    from .scope import split_scope, url_in_scope
+    from .scope import join_url, split_scope, url_in_scope
 except ImportError:  # started as a script, the way agent.py does it
-    from scope import split_scope, url_in_scope
+    from scope import join_url, split_scope, url_in_scope
 
 # ── Config from environment ──────────────────────────────────
 TARGET_URL = os.environ.get("REAPER_TARGET", "")
@@ -262,12 +262,12 @@ async def _dispatch(name: str, args: dict):
             return result
         soup = BeautifulSoup(result["body"], "html.parser")
         base_url = result["url"]
-        links = sorted({urljoin(base_url, a["href"]) for a in soup.find_all("a", href=True) if is_in_scope(urljoin(base_url, a["href"]))})[:100]
+        links = sorted({join_url(base_url, a["href"]) for a in soup.find_all("a", href=True) if is_in_scope(join_url(base_url, a["href"]))})[:100]
         forms = []
         for form in soup.find_all("form"):
             fields = [{"name": i.get("name",""), "type": i.get("type","text"), "value": i.get("value","")} for i in form.find_all(["input","textarea","select"])]
-            forms.append({"action": urljoin(base_url, form.get("action","")), "method": form.get("method","GET").upper(), "fields": fields})
-        scripts = [urljoin(base_url, s["src"]) for s in soup.find_all("script", src=True)]
+            forms.append({"action": join_url(base_url, form.get("action","")), "method": form.get("method","GET").upper(), "fields": fields})
+        scripts = [join_url(base_url, s["src"]) for s in soup.find_all("script", src=True)]
         meta = [{k:v for k,v in m.attrs.items()} for m in soup.find_all("meta")]
         comments = [str(c).strip() for c in soup.find_all(string=lambda t: isinstance(t, Comment))][:20]
         title = soup.title.string.strip() if soup.title and soup.title.string else ""

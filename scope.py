@@ -5,7 +5,7 @@ module from its own directory.
 """
 
 import re
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _MAX_DECODES = 8
@@ -14,6 +14,14 @@ _MAX_DECODES = 8
 def split_scope(value: str) -> list[str]:
     """Split a comma-joined scope list, keeping commas that are part of a URL."""
     return [s.strip() for s in re.split(r",(?=\s*https?://)", value, flags=re.I) if s.strip()]
+
+
+def join_url(base: str, ref: str) -> str:
+    """urljoin for links found in a page; one that cannot be parsed is returned as it is."""
+    try:
+        return urljoin(base, ref)
+    except ValueError:
+        return ref
 
 
 def url_in_scope(url: str, scope: list[str]) -> bool:
