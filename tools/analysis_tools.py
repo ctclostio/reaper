@@ -116,6 +116,9 @@ async def check_cookies(inputs: dict, *, config, state) -> dict:
 
 async def check_tls(inputs: dict, *, config, state) -> dict:
     """Check TLS configuration for a host."""
+    if not config.is_in_scope(inputs["url"]):
+        return {"error": f"URL out of scope: {inputs['url']}"}
+
     parsed = urlparse(inputs["url"])
     host = parsed.hostname
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
