@@ -118,6 +118,12 @@ def main():
     state = run_scan(config)
     duration = time.time() - start_time
 
+    # Without a single request a report would wrongly read as a clean result
+    if not state.request_count and not state.findings:
+        print("\n[!] No requests were made, so the target was not tested. No report written.")
+        print("    Check the errors above, that you are logged in to the AI CLI, and --scope.")
+        sys.exit(1)
+
     # Generate report
     print("\n[*] Generating report...")
     report_path = generate_report(state, duration, config.output_dir)
