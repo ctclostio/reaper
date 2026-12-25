@@ -16,6 +16,11 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import Tool, TextContent
 
+try:
+    from .scope import split_scope, url_in_scope
+except ImportError:  # started as a script, the way agent.py does it
+    from scope import split_scope, url_in_scope
+
 # ── Config from environment ──────────────────────────────────
 TARGET_URL = os.environ.get("REAPER_TARGET", "")
 SCOPE = os.environ.get("REAPER_SCOPE", TARGET_URL)
@@ -46,8 +51,7 @@ def save_state():
 
 
 def is_in_scope(url: str) -> bool:
-    scope_prefixes = [s.strip() for s in SCOPE.split(",") if s.strip()]
-    return any(url.startswith(p) for p in scope_prefixes)
+    return url_in_scope(url, split_scope(SCOPE))
 
 
 _ssl_ctx = ssl.create_default_context()

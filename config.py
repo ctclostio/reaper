@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
+from .scope import url_in_scope
+
 
 @dataclass
 class ScanConfig:
@@ -21,7 +23,4 @@ class ScanConfig:
 
     def is_in_scope(self, url: str) -> bool:
         """Check if a URL is within the allowed scope."""
-        for prefix in self.allowed_scope:
-            if url.startswith(prefix):
-                return True
-        return False
+        return url_in_scope(url, self.allowed_scope)
