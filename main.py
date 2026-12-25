@@ -91,7 +91,14 @@ def main():
     print(f"[!] Scope: {config.allowed_scope}")
     print()
 
-    confirm = input("Proceed with scan? [y/N] ").strip().lower()
+    try:
+        confirm = input("Proceed with scan? [y/N] ").strip().lower()
+    except EOFError:
+        print("\n[!] No confirmation: stdin is closed. Scan cancelled.")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print("\nScan cancelled.")
+        sys.exit(130)
     if confirm != "y":
         print("Scan cancelled.")
         sys.exit(0)

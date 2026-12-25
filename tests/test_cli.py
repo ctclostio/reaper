@@ -69,3 +69,10 @@ def test_limits_must_be_positive_numbers(reaper, option, value):
     result = reaper(TARGET, option, value)
     assert result.returncode == 2
     assert option in result.stderr
+
+
+def test_closed_stdin_cancels_without_a_traceback(reaper):
+    result = reaper(TARGET, stdin="")
+    assert result.returncode == 1
+    assert "Scan cancelled." in result.stdout
+    assert "Traceback" not in result.stderr
