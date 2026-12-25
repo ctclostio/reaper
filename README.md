@@ -101,8 +101,10 @@ Reports are saved as markdown with:
 
 - Executive summary with severity counts
 - Each finding includes: OWASP category, evidence, curl reproduction steps, remediation advice
-- Attack surface summary
+- Attack surface summary (only if the scan recorded one)
 - Methodology section
+
+If a phase fails, times out, is skipped because the request budget is used up, or is interrupted with Ctrl-C, the report says at the top which part of the scan is missing. The exit code is 0 only when every phase ran, 1 when part of the scan is missing (or no request was sent at all, in which case no report is written), and 2 for wrong options.
 
 ## Disclaimer
 

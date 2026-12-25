@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
+import sys
 import time
 import tempfile
 import os
@@ -11,6 +13,7 @@ from pathlib import Path
 
 from .config import ScanConfig
 from .models import ScanState, Finding, Severity
+from .reporter import visible
 from .prompts import (
     RECON_PROMPT,
     ANALYSIS_PROMPT,
@@ -27,6 +30,9 @@ PHASE_TOOLS = {
 }
 
 
+PHASE_TIMEOUT = 600  # seconds
+
+
 def build_phase_input(phase: str, state: ScanState) -> str:
     summary = json.dumps(state.to_summary(), indent=2)
     if phase == "recon":
@@ -40,6 +46,64 @@ def build_phase_input(phase: str, state: ScanState) -> str:
     return summary
 
 
+def parse_cli_output(stdout: str) -> dict:
+    """Return the CLI's result object, or raise ValueError if there is none."""
+    output = json.loads(stdout)
+    if isinstance(output, list):  # the user's settings turn on verbose output
+        output = next((m for m in reversed(output) if isinstance(m, dict) and m.get("type") == "result"), None)
+    if not isinstance(output, dict):
+        raise ValueError("no result in the CLI output")
+    return output
+
+
+def parse_severity(value: str) -> Severity:
+    """Read a severity the agent wrote; an unknown one must not cost us the finding."""
+    try:
+        return Severity(value.strip().upper())
+    except ValueError:
+        print(f"  [Unknown severity {value!r}, using INFO]")
+        return Severity.INFO
+
+
+def stop_cli(proc: subprocess.Popen) -> None:
+    """Stop the AI CLI and the MCP server it started, which would go on sending requests."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+        proc.kill()
+    else:
+        # The CLI leads its own process group; let it stop its server first
+        for sig, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, None)):
+            try:
+                os.killpg(proc.pid, sig)
+            except OSError:  # nothing left to stop
+                break
+            try:
+                proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                pass
+    proc.wait()
+
+
+def run_cli(cmd: list[str], cwd: str, timeout: float) -> subprocess.CompletedProcess:
+    """Run the AI CLI. On a timeout or Ctrl-C, leave none of its processes behind."""
+    with subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+        cwd=cwd,
+        start_new_session=os.name != "nt",
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except BaseException:
+            stop_cli(proc)
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
 def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanState, work_dir: str) -> ScanState:
     """Run a phase by invoking the AI CLI with the Reaper MCP server."""
     print(f"\n{'='*60}")
@@ -50,7 +114,7 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
     mcp_config = {
         "mcpServers": {
             "reaper": {
-                "command": "python",
+                "command": sys.executable,
                 "args": [str(Path(__file__).parent / "mcp_server.py")],
                 "env": {
                     "REAPER_TARGET": config.target_url,
@@ -85,72 +149,94 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
         "--system-prompt", system_prompt,
         "--model", config.model,
         "--mcp-config", str(mcp_config_path),
+        # The agent reads text the target controls: give it this phase's tools and
+        # nothing else, whatever other MCP servers the user has configured.
+        "--strict-mcp-config",
         "--allowed-tools", ",".join(allowed),
-        "--permission-mode", "bypassPermissions",
+        "--permission-mode", "dontAsk",
         "--output-format", "json",
         "--no-session-persistence",
         "--tools", "",
     ]
 
+    requests_before = state.request_count
+    problem = ""
     try:
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=600,  # 10 minute timeout per phase
-            encoding="utf-8",
-            errors="replace",
-        )
+        # Run in the working directory to keep the current folder's CLAUDE.md out of the agent's context
+        result = run_cli(cmd, cwd=work_dir, timeout=PHASE_TIMEOUT)
 
         if result.returncode != 0:
+            problem = f"the AI CLI failed with exit code {result.returncode}"
             print(f"  [CLI error] exit code {result.returncode}")
             if result.stderr:
-                print(f"  stderr: {result.stderr[:500]}")
+                print(f"  stderr: {visible(result.stderr[:500])}")
 
-        if result.stdout:
-            try:
-                output = json.loads(result.stdout)
-                # Print AI response
-                response_text = output.get("result", "")
-                if response_text:
-                    for line in response_text[:500].split("\n")[:10]:
-                        print(f"  {line}")
-                # Print stats
-                cost = output.get("total_cost_usd", 0)
-                turns = output.get("num_turns", 0)
-                print(f"  [turns: {turns}, cost: ${cost:.4f}]")
-            except json.JSONDecodeError:
-                print(f"  {result.stdout[:500]}")
+        try:
+            output = parse_cli_output(result.stdout)
+            if output.get("is_error"):
+                problem = problem or "the AI CLI reported an error"
+            # Print AI response
+            response_text = output.get("result") or ""
+            for line in response_text[:500].splitlines()[:10]:  # may quote the target
+                print(f"  {visible(line)}")
+            # Print stats
+            cost = output.get("total_cost_usd") or 0
+            turns = output.get("num_turns") or 0
+            print(f"  [turns: {turns}, cost: ${cost:.4f}]")
+        except ValueError:  # not JSON, or JSON without a result
+            problem = problem or "the AI CLI gave no result"
+            print(f"  {visible(result.stdout[:500])}")
 
     except subprocess.TimeoutExpired:
-        print(f"  [Phase timed out after 600s]")
+        problem = f"timed out after {PHASE_TIMEOUT}s"
+        print(f"  [Phase timed out after {PHASE_TIMEOUT}s]")
+    except KeyboardInterrupt:
+        # Keep what was recorded so far; run_scan starts no further phase
+        problem = "interrupted"
+        state.interrupted = True
+        print("\n  [Interrupted]")
     except Exception as e:
+        problem = f"could not run the AI CLI ({type(e).__name__})"
         print(f"  [Error: {e}]")
 
-    # Read back state from MCP server
-    if state_path.exists():
-        updated = json.loads(state_path.read_text())
-        state.request_count = updated.get("request_count", state.request_count)
+    # Read back what the MCP server saved. It may have been stopped halfway through a write.
+    try:
+        state.request_count = json.loads(state_path.read_text())["request_count"]
+    except (OSError, ValueError, KeyError):
+        state.request_count = config.max_requests
+        state.problems.append(f"{phase} phase: request count lost, so the request budget is treated as used up")
 
-    # Read findings
     findings_path = Path(work_dir) / "findings.json"
+    findings_data = []
     if findings_path.exists():
-        findings_data = json.loads(findings_path.read_text())
-        # Only add new findings
-        existing_titles = {f.title for f in state.findings}
-        for f in findings_data:
-            if f["title"] not in existing_titles:
-                state.findings.append(Finding(
-                    title=f["title"],
-                    severity=Severity(f["severity"]),
-                    owasp_category=f["owasp_category"],
-                    url=f["url"],
-                    evidence=f["evidence"],
-                    reproduction_steps=f["reproduction_steps"],
-                    remediation=f["remediation"],
-                ))
+        try:
+            findings_data = json.loads(findings_path.read_text())
+        except ValueError:
+            # Move it aside, so that later phases can still record findings
+            broken_path = findings_path.replace(findings_path.with_name(f"findings.{phase}.broken.json"))
+            state.problems.append(f"{phase} phase: some findings could not be read; see {broken_path}")
 
-    print(f"  Phase {phase} complete. Requests: {state.request_count}, Findings: {len(state.findings)}")
+    # Only add findings that no earlier phase had. The same title on another URL is another finding.
+    existing = {(f.title, f.url) for f in state.findings}
+    for f in findings_data:
+        if (f["title"], f["url"]) not in existing:
+            state.findings.append(Finding(
+                title=f["title"],
+                severity=parse_severity(f["severity"]),
+                owasp_category=f["owasp_category"],
+                url=f["url"],
+                evidence=f["evidence"],
+                reproduction_steps=f["reproduction_steps"],
+                remediation=f["remediation"],
+            ))
+
+    if not problem and phase == "recon" and state.request_count == requests_before:
+        # Typically the MCP server did not start, so the agent had no tools.
+        problem = "the agent sent no requests to the target; check that the MCP server starts"
+    if problem:
+        state.problems.append(f"{phase} phase: {problem}")
+
+    print(f"  Phase {phase} {'incomplete' if problem else 'complete'}. Requests: {state.request_count}, Findings: {len(state.findings)}")
     return state
 
 
@@ -177,17 +263,25 @@ def run_scan(config: ScanConfig) -> ScanState:
     ]
 
     for phase_name, prompt in phases:
-        if state.request_count >= config.max_requests:
+        # The reporting phase sends no requests, so it needs no budget
+        if state.request_count >= config.max_requests and phase_name != "reporting":
             print(f"\n  Skipping {phase_name} - request limit reached")
+            state.problems.append(f"{phase_name} phase: skipped, request limit reached")
             continue
         state = run_phase(phase_name, prompt, config, state, work_dir)
+        if state.interrupted:
+            if phase_name != phases[-1][0]:
+                state.problems.append("later phases: not run")
+            break
 
     elapsed = time.time() - start
     print(f"\n{'='*60}")
-    print(f"  SCAN COMPLETE")
+    print(f"  SCAN {'INCOMPLETE' if state.problems else 'COMPLETE'}")
     print(f"  Duration: {elapsed:.0f}s")
     print(f"  Requests made: {state.request_count}")
     print(f"  Findings: {len(state.findings)}")
+    for problem in state.problems:
+        print(f"  [!] {problem}")
     print(f"{'='*60}")
 
     return state
