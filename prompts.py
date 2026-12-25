@@ -88,11 +88,9 @@ Record ALL confirmed findings before finishing.
 REPORTING_PROMPT = SYSTEM_PROMPT + """
 ## PHASE: REPORTING
 
-Review all findings from the exploitation phase. For each finding:
-- Verify the evidence is clear and accurate
-- Ensure reproduction steps are complete
-- Confirm severity is appropriate
-- Record any additional findings using record_finding if you identify patterns
+Review all findings from the exploitation phase. The only tool in this phase is record_finding: you cannot make requests, and a recorded finding cannot be edited or removed.
+- Do not record a finding again to correct it. If a severity looks wrong or a detail is missing, say so in your summary.
+- Use record_finding only for a further finding that the recorded findings already prove
 
 Provide a final summary of all findings organized by severity.
 """
