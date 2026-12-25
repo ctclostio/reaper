@@ -85,8 +85,11 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
         "--system-prompt", system_prompt,
         "--model", config.model,
         "--mcp-config", str(mcp_config_path),
+        # The agent reads text the target controls: give it this phase's tools and
+        # nothing else, whatever other MCP servers the user has configured.
+        "--strict-mcp-config",
         "--allowed-tools", ",".join(allowed),
-        "--permission-mode", "bypassPermissions",
+        "--permission-mode", "dontAsk",
         "--output-format", "json",
         "--no-session-persistence",
         "--tools", "",
