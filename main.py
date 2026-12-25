@@ -15,7 +15,7 @@ if sys.platform == "win32":
 from .auth import verify_cli_installed
 from .config import ScanConfig
 from .agent import run_scan
-from .reporter import generate_report
+from .reporter import generate_report, visible
 
 
 BANNER = """
@@ -144,7 +144,7 @@ def main():
     if state.findings:
         print("\n    Findings Summary:")
         for f in state.findings:
-            print(f"    [{f.severity.value}] {f.title}")
+            print(f"    [{f.severity.value}] {visible(' '.join(f.title.split()))}")
 
     if state.problems:
         sys.exit(1)

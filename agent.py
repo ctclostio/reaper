@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .config import ScanConfig
 from .models import ScanState, Finding, Severity
+from .reporter import visible
 from .prompts import (
     RECON_PROMPT,
     ANALYSIS_PROMPT,
@@ -168,7 +169,7 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
             problem = f"the AI CLI failed with exit code {result.returncode}"
             print(f"  [CLI error] exit code {result.returncode}")
             if result.stderr:
-                print(f"  stderr: {result.stderr[:500]}")
+                print(f"  stderr: {visible(result.stderr[:500])}")
 
         try:
             output = parse_cli_output(result.stdout)
@@ -176,15 +177,15 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
                 problem = problem or "the AI CLI reported an error"
             # Print AI response
             response_text = output.get("result") or ""
-            for line in response_text[:500].split("\n")[:10]:
-                print(f"  {line}")
+            for line in response_text[:500].splitlines()[:10]:  # may quote the target
+                print(f"  {visible(line)}")
             # Print stats
             cost = output.get("total_cost_usd") or 0
             turns = output.get("num_turns") or 0
             print(f"  [turns: {turns}, cost: ${cost:.4f}]")
         except ValueError:  # not JSON, or JSON without a result
             problem = problem or "the AI CLI gave no result"
-            print(f"  {result.stdout[:500]}")
+            print(f"  {visible(result.stdout[:500])}")
 
     except subprocess.TimeoutExpired:
         problem = f"timed out after {PHASE_TIMEOUT}s"

@@ -14,7 +14,7 @@ from .models import ScanState, Severity
 # Finding text quotes whatever the target sent back, so none of it may act as
 # Markdown or HTML in the report.
 
-def _visible(text: str) -> str:
+def visible(text: str) -> str:
     """Show control characters and lone surrogates as escapes instead of emitting them."""
     return re.sub(r"[^\n\r\t -~\xa0-\ud7ff\ue000-\U0010ffff]",
                   lambda m: m.group().encode("unicode_escape").decode("ascii"), text)
@@ -22,7 +22,7 @@ def _visible(text: str) -> str:
 
 def _escape(text: str) -> str:
     """Escape Markdown and HTML syntax, leaving underscores inside words alone."""
-    return re.sub(r"[\\`*\[\]<&~|]|(?<![^\W_])_|_(?![^\W_])", r"\\\g<0>", _visible(text))
+    return re.sub(r"[\\`*\[\]<&~|]|(?<![^\W_])_|_(?![^\W_])", r"\\\g<0>", visible(text))
 
 
 def _inline(text: str) -> str:
@@ -32,7 +32,7 @@ def _inline(text: str) -> str:
 
 def _code(text: str) -> str:
     """Wrap text in a code span that backticks in it cannot close."""
-    text = " ".join(_visible(text).split())
+    text = " ".join(visible(text).split())
     ticks = "`" * (max(map(len, re.findall("`+", text)), default=0) + 1)
     pad = " " if text.startswith("`") or text.endswith("`") else ""
     return f"{ticks}{pad}{text}{pad}{ticks}"
@@ -40,7 +40,7 @@ def _code(text: str) -> str:
 
 def _fence(text: str) -> list[str]:
     """Wrap text in a code block that backticks in it cannot close."""
-    text = _visible(text)
+    text = visible(text)
     ticks = "`" * max(3, max(map(len, re.findall("`+", text)), default=0) + 1)
     return [ticks, text, ticks]
 

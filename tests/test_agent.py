@@ -106,6 +106,12 @@ def test_failed_phase_is_not_reported_as_a_clean_scan(tmp_path, fake_cli, code, 
     assert "This scan is incomplete" in report and problem in report
 
 
+def test_control_characters_do_not_reach_the_terminal(tmp_path, fake_cli, capsys):
+    fake_cli(COUNT_ONE + "out({'result': 'a\\x1b[2Jb \\udc80'})")
+    assert run_phase(tmp_path).problems == []
+    assert r"a\x1b[2Jb \udc80" in capsys.readouterr().out
+
+
 def test_missing_cli_is_a_problem(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     assert "could not run the AI CLI" in run_phase(tmp_path).problems[0]
