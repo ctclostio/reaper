@@ -6,6 +6,8 @@ import sys
 import os
 import ssl
 import socket
+import threading
+import http.client
 from urllib.parse import urljoin, urlencode, urlparse
 from pathlib import Path
 
@@ -26,7 +28,8 @@ TARGET_URL = os.environ.get("REAPER_TARGET", "")
 SCOPE = os.environ.get("REAPER_SCOPE", TARGET_URL)
 MAX_REQUESTS = int(os.environ.get("REAPER_MAX_REQUESTS", "500"))
 REQUEST_TIMEOUT = int(os.environ.get("REAPER_TIMEOUT", "10"))
-MAX_BODY = 5000
+MAX_BODY = 5000  # characters of a body handed to the agent
+MAX_READ = 1024 * 1024  # bytes of a body read from the target
 MAX_REDIRECTS = 10
 
 # State file for cross-process state sharing
@@ -72,9 +75,59 @@ class _RedirectRecorder(urllib.request.HTTPRedirectHandler):
         return None  # urllib then hands back the redirect response itself
 
 
-_opener = urllib.request.build_opener(
-    urllib.request.HTTPSHandler(context=_ssl_ctx), _RedirectRecorder
-)
+class _Deadline:
+    """Cuts a request's connection once REQUEST_TIMEOUT is up.
+
+    The socket timeout limits each read only, so a target that keeps sending
+    a byte now and then could hold a request open for ever."""
+
+    def __init__(self):
+        self.expired = False
+        self._sock = None
+        self._timer = threading.Timer(REQUEST_TIMEOUT, self._expire)
+        self._timer.daemon = True
+
+    def __enter__(self):
+        self._timer.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._timer.cancel()
+
+    def watch(self, sock):
+        self._sock = sock
+        if self.expired:
+            self._expire()
+
+    def _expire(self):
+        self.expired = True
+        if self._sock is not None:
+            try:
+                socket.socket.shutdown(self._sock, socket.SHUT_RDWR)
+            except OSError:
+                pass  # already closed
+
+
+def _watched(connection_class, deadline):
+    class Connection(connection_class):
+        def connect(self):
+            super().connect()
+            deadline.watch(self.sock)
+
+    return Connection
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_watched(http.client.HTTPConnection, req.deadline), req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_watched(http.client.HTTPSConnection, req.deadline), req, context=_ssl_ctx)
+
+
+_opener = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler, _RedirectRecorder)
 
 
 def _sync_request(req):
@@ -83,15 +136,24 @@ def _sync_request(req):
     Sends exactly one request. Returns the result and the request that a
     redirect asks for next, or None."""
     req.redirect = None
-    try:
-        resp = _opener.open(req, timeout=REQUEST_TIMEOUT)
-        status_code = resp.status
-    except urllib.error.HTTPError as e:
-        resp = e
-        status_code = e.code
-    with resp:
-        resp_headers = dict(resp.headers)
-        body_text = resp.read().decode("utf-8", errors="replace")
+    with _Deadline() as req.deadline:
+        try:
+            try:
+                resp = _opener.open(req, timeout=REQUEST_TIMEOUT)
+                status_code = resp.status
+            except urllib.error.HTTPError as e:
+                resp = e
+                status_code = e.code
+            with resp:
+                resp_headers = dict(resp.headers)
+                body_raw = resp.read(MAX_READ)
+        except Exception:
+            if req.deadline.expired:
+                raise TimeoutError
+            raise
+    if req.deadline.expired:
+        raise TimeoutError  # the cut connection can look like a normal end
+    body_text = body_raw.decode("utf-8", errors="replace")
     return {
         "status_code": status_code,
         "headers": resp_headers,

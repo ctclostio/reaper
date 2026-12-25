@@ -5,6 +5,7 @@ import contextlib
 import importlib.util
 import sys
 import threading
+import time
 import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -152,3 +153,64 @@ def test_post_is_redirected_as_get_without_its_body(monkeypatch):
     assert got["method"] == "GET"
     assert "Content-Length" not in got["headers"]
     assert "Content-Type" not in got["headers"]
+
+
+def drip(handler, first, rest):
+    """Send bytes slowly enough that no single read ever times out."""
+    handler.wfile.write(first)
+    for _ in range(60):
+        handler.wfile.write(rest)
+        threading.Event().wait(0.1)
+
+
+@pytest.mark.parametrize("first, rest", [
+    (b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n", b"x"),
+    (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", b"1\r\nx\r\n"),
+    (b"HTTP/1.1 200 OK\r\n", b"X-A: b\r\n"),
+    (b"HTTP/1.1 200 OK\r\nX-A: ", b"b"),
+], ids=["body", "chunks", "headers", "one header"])
+def test_timeout_covers_the_whole_response(monkeypatch, first, rest):
+    with serve(lambda h: drip(h, first, rest)) as (base, _):
+        srv = load_server(monkeypatch, base, timeout=1)
+        start = time.monotonic()
+        result = call(srv, "http_request", method="GET", url=f"{base}/")
+        took = time.monotonic() - start
+    assert result["error"] == "Timeout after 1s"
+    assert took < 3
+
+
+def test_endless_body_is_cut_off(monkeypatch):
+    sent = []
+
+    def respond(handler):
+        handler.wfile.write(b"HTTP/1.1 200 OK\r\n\r\n")
+        for _ in range(64):
+            handler.wfile.write(b"x" * 1024 * 1024)
+            sent.append(1)
+
+    with serve(respond) as (base, _):
+        srv = load_server(monkeypatch, base, timeout=30)
+        result = call(srv, "http_request", method="GET", url=f"{base}/")
+    assert result["status_code"] == 200
+    assert result["body_truncated"] is True
+    assert result["body_length"] == srv.MAX_READ
+    assert len(sent) < 64
+
+
+def test_ordinary_bodies_are_read_whole(monkeypatch):
+    def respond(handler):
+        if handler.path == "/chunked":
+            handler.wfile.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            for _ in range(3):
+                handler.wfile.write(b"1000\r\n" + b"x" * 0x1000 + b"\r\n")
+            handler.wfile.write(b"0\r\n\r\n")
+        else:
+            reply(handler, 500 if handler.path == "/error" else 200, b"x" * 200_000)
+
+    with serve(respond) as (base, _):
+        srv = load_server(monkeypatch, base)
+        lengths = [call(srv, "http_request", method="GET", url=base + path)["body_length"]
+                   for path in ("/", "/error", "/chunked")]
+        head = call(srv, "http_request", method="HEAD", url=f"{base}/")
+    assert lengths == [200_000, 200_000, 0x3000]
+    assert (head["status_code"], head["body_length"]) == (200, 0)
