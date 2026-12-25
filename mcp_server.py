@@ -164,6 +164,14 @@ def _sync_request(req):
     }, req.redirect
 
 
+def _sync_tls_info(host, port):
+    ctx = ssl.create_default_context()
+    with socket.create_connection((host, port), timeout=REQUEST_TIMEOUT) as sock:
+        with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+            cert = ssock.getpeercert()
+            return {"protocol": ssock.version(), "cipher": ssock.cipher(), "expires": cert.get("notAfter", "")}
+
+
 def _spend_request(url):
     """Take one request from the budget. Returns why it may not be sent, or None."""
     global request_count
@@ -318,15 +326,15 @@ async def _dispatch(name: str, args: dict):
         return {"url": url, "methods": results, "issues": issues}
 
     elif name == "check_tls":
-        parsed = urlparse(args["url"])
-        if parsed.scheme != "https":
+        url = args["url"]
+        if is_in_scope(url) and urlparse(url).scheme != "https":
             return {"issue": "Not using HTTPS", "severity": "HIGH"}
+        refused = _spend_request(url)
+        if refused:
+            return {"error": refused}
+        parsed = urlparse(url)
         try:
-            ctx = ssl.create_default_context()
-            with socket.create_connection((parsed.hostname, parsed.port or 443), timeout=5) as sock:
-                with ctx.wrap_socket(sock, server_hostname=parsed.hostname) as ssock:
-                    cert = ssock.getpeercert()
-                    return {"protocol": ssock.version(), "cipher": ssock.cipher(), "expires": cert.get("notAfter","")}
+            return await asyncio.to_thread(_sync_tls_info, parsed.hostname, parsed.port or 443)
         except Exception as e:
             return {"error": str(e)}
 

@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import importlib.util
+import socket
 import sys
 import threading
 import time
@@ -214,3 +215,45 @@ def test_ordinary_bodies_are_read_whole(monkeypatch):
         head = call(srv, "http_request", method="HEAD", url=f"{base}/")
     assert lengths == [200_000, 200_000, 0x3000]
     assert (head["status_code"], head["body_length"]) == (200, 0)
+
+
+@contextlib.contextmanager
+def listener():
+    """A plain TCP socket that hangs up on whoever connects; yields (port, connections)."""
+    connections = []
+    sock = socket.create_server(("127.0.0.1", 0))
+
+    def run():
+        while True:
+            try:
+                conn, _ = sock.accept()
+            except OSError:
+                return
+            connections.append(1)
+            conn.close()
+
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        yield sock.getsockname()[1], connections
+    finally:
+        sock.close()
+
+
+def test_check_tls_stays_in_scope(monkeypatch):
+    with listener() as (port, connections):
+        srv = load_server(monkeypatch, "https://in-scope.invalid")
+        result = call(srv, "check_tls", url=f"https://127.0.0.1:{port}/")
+    assert "out of scope" in result["error"]
+    assert connections == []
+    assert srv.request_count == 0
+
+
+def test_check_tls_uses_the_budget(monkeypatch):
+    with listener() as (port, connections):
+        base = f"https://127.0.0.1:{port}"
+        srv = load_server(monkeypatch, base, max_requests=1)
+        call(srv, "check_tls", url=base)
+        assert srv.request_count == 1
+        result = call(srv, "check_tls", url=base)
+    assert "Request limit reached" in result["error"]
+    assert len(connections) == 1

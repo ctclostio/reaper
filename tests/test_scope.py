@@ -234,3 +234,29 @@ def test_redirect_out_of_path_scope_is_not_followed(sites, fetch):
     result = fetch(target.url + "/up", target.url + "/up")
     assert target.seen == ["/up"]
     assert result["status_code"] == 302
+
+
+@pytest.mark.parametrize("where", ["mcp_server", "analysis_tools"])
+def test_check_tls_does_not_connect_out_of_scope(monkeypatch, where):
+    if where == "mcp_server":
+        module = _load_mcp_server()
+        monkeypatch.setattr(module, "SCOPE", "https://target.test")
+
+        def run(url):
+            return asyncio.run(module._dispatch("check_tls", {"url": url}))
+    else:
+        pytest.importorskip("httpx")
+        module = importlib.import_module("reaper.tools.analysis_tools")
+        cfg = ScanConfig("https://target.test")
+
+        def run(url):
+            return asyncio.run(module.check_tls({"url": url}, config=cfg, state=None))
+
+    connect = mock.Mock(side_effect=OSError("no network in tests"))
+    monkeypatch.setattr(module.socket, "create_connection", connect)
+
+    for url in ("https://other.test/", "http://other.test/", "https://[x"):
+        assert "out of scope" in run(url)["error"]
+    assert not connect.called
+    assert "no network" in run("https://target.test/")["error"]
+    assert connect.call_args.args[0] == ("target.test", 443)
