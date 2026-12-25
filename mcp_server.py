@@ -108,6 +108,17 @@ def _ineffective(header, value):
     return None
 
 
+def _unanswered(result):
+    """Why a result is not the target's final answer: a failure, or a redirect the budget cut off."""
+    refused = result.get("redirect_not_followed", "")
+    return result.get("error") or (refused if refused.startswith("Request limit") else None)
+
+
+def _redirect_note(result):
+    """What a check has to pass on when it judged a redirect instead of the page behind it."""
+    return {k: result[k] for k in ("redirect_not_followed",) if k in result}
+
+
 def _is_trace_echo(result):
     """A real TRACE reply repeats the request; a 200 page for any method is not one."""
     h = {k.lower(): v for k, v in result["headers"].items()}
@@ -346,7 +357,7 @@ async def _dispatch(name: str, args: dict):
         meta = [{k:v for k,v in m.attrs.items()} for m in soup.find_all("meta")]
         comments = [str(c).strip() for c in soup.find_all(string=lambda t: isinstance(t, Comment))][:20]
         title = soup.title.string.strip() if soup.title and soup.title.string else ""
-        return {"url": base_url, "status_code": result["status_code"], "title": title, "links": links, "forms": forms, "scripts": scripts, "meta_tags": meta, "comments": comments}
+        return {"url": base_url, "status_code": result["status_code"], "title": title, "links": links, "forms": forms, "scripts": scripts, "meta_tags": meta, "comments": comments, "body_truncated": result["body_truncated"], **_redirect_note(result)}
 
     elif name == "check_headers":
         result = await _make_request("GET", args["url"])
@@ -366,7 +377,7 @@ async def _dispatch(name: str, args: dict):
         for hdr in ["server","x-powered-by"]:
             if hdr in h:
                 issues.append({"header": hdr, "issue": f"Info disclosure: {h[hdr]}"})
-        return {"url": args["url"], "issues": issues, "all_headers": result["headers"]}
+        return {"url": args["url"], "issues": issues, "all_headers": result["headers"], **_redirect_note(result)}
 
     elif name == "check_cookies":
         result = await _make_request("GET", args["url"])
@@ -380,7 +391,7 @@ async def _dispatch(name: str, args: dict):
             if "httponly" not in attrs: issues.append("Missing HttpOnly")
             if attrs.get("samesite") not in ("strict", "lax"): issues.append("SameSite issue")
             cookies.append({"name": cookie_name, "issues": issues})
-        return {"url": args["url"], "cookies": cookies}
+        return {"url": args["url"], "cookies": cookies, **_redirect_note(result)}
 
     elif name == "check_cors":
         url = args["url"]
@@ -454,16 +465,24 @@ async def _dispatch(name: str, args: dict):
 
     elif name == "fuzz_parameter":
         payloads = json.loads(args["payloads"])
+        if not isinstance(payloads, list) or not all(isinstance(p, str) for p in payloads):
+            return {"error": "payloads must be a JSON array of strings"}
         loc = args.get("param_location") or ("query" if args["method"].upper() == "GET" else "body")
         bl = await _dispatch("test_payload", {"url": args["url"], "method": args["method"], "param_name": args["param_name"], "payload": args.get("baseline_value","test123"), "param_location": loc})
+        failed = _unanswered(bl)
+        if failed:
+            return {"error": f"Baseline request failed, nothing tested: {failed}"}
         bl_status, bl_len = bl.get("status_code",0), bl.get("body_length",0)
-        interesting = []
+        interesting, errors, tested = [], [], 0
         for p in payloads[:30]:
             r = await _dispatch("test_payload", {"url": args["url"], "method": args["method"], "param_name": args["param_name"], "payload": p, "param_location": loc})
-            if "error" in r:
-                if "Request limit" in r.get("error",""):
+            failed = _unanswered(r)
+            if failed:
+                errors.append({"payload": p, "error": failed})
+                if "Request limit" in failed:
                     break
                 continue
+            tested += 1
             reasons = []
             if r.get("status_code") != bl_status: reasons.append(f"status:{bl_status}->{r['status_code']}")
             if abs(r.get("body_length",0) - bl_len) > max(100, bl_len*0.2): reasons.append(f"length:{bl_len}->{r['body_length']}")
@@ -475,7 +494,9 @@ async def _dispatch(name: str, args: dict):
                     break
             if reasons:
                 interesting.append({"payload": p, "status": r.get("status_code"), "reasons": reasons, "preview": body[:300]})
-        return {"baseline_status": bl_status, "tested": min(len(payloads),30), "interesting": interesting, "requests_remaining": MAX_REQUESTS - request_count}
+        out = {"baseline_status": bl_status, "tested": tested, "not_tested": len(payloads) - tested, "interesting": interesting, "requests_remaining": MAX_REQUESTS - request_count}
+        if errors: out["errors"] = errors
+        return out
 
     elif name == "load_payloads":
         pf = Path(__file__).parent / "payloads" / f"{args['category']}.txt"

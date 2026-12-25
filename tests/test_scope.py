@@ -267,7 +267,7 @@ def test_crawl_survives_unparsable_links(monkeypatch, where):
     page = '<a href="http://[x">a</a><a href="/ok">b</a><form action="http://[y"></form><script src="http://[z"></script>'
 
     async def fake_request(*args, **kwargs):
-        return {"status_code": 200, "headers": {}, "body": page, "url": "http://target.test/"}
+        return {"status_code": 200, "headers": {}, "body": page, "body_truncated": False, "url": "http://target.test/"}
 
     if where == "mcp_server":
         module = _load_mcp_server()

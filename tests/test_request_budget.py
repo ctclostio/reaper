@@ -257,3 +257,77 @@ def test_check_tls_uses_the_budget(monkeypatch):
         result = call(srv, "check_tls", url=base)
     assert "Request limit reached" in result["error"]
     assert len(connections) == 1
+
+
+def test_fuzz_counts_only_what_was_tested(monkeypatch):
+    with serve(reply) as (base, seen):
+        srv = load_server(monkeypatch, base, max_requests=3)
+        result = call(srv, "fuzz_parameter", url=f"{base}/", method="GET", param_name="q",
+                      payloads='["a", "b", "c", "d", "e"]')
+    assert len(seen) == 3
+    assert (result["tested"], result["not_tested"]) == (2, 3)  # one request went to the baseline
+    assert "Request limit reached" in result["errors"][-1]["error"]
+
+
+def test_fuzz_without_a_baseline_is_an_error(monkeypatch):
+    with serve(reply) as (base, seen):
+        srv = load_server(monkeypatch, base, max_requests=0)
+        result = call(srv, "fuzz_parameter", url=f"{base}/", method="GET", param_name="q",
+                      payloads='["a"]')
+    assert seen == []
+    assert "Request limit reached" in result["error"]
+
+
+@pytest.mark.parametrize("tool", ["check_cors", "check_methods"])
+def test_checks_say_when_the_budget_cut_them_short(monkeypatch, tool):
+    with serve(reply) as (base, seen):
+        srv = load_server(monkeypatch, base, max_requests=2)
+        result = call(srv, tool, url=f"{base}/")
+        assert len(seen) == 2
+        assert "Request limit reached" in str(result["errors"])
+        srv = load_server(monkeypatch, base)
+        assert "errors" not in call(srv, tool, url=f"{base}/")
+
+
+def test_crawl_says_when_it_saw_only_part_of_the_page(monkeypatch):
+    def respond(handler):
+        padding = b"" if handler.path == "/short" else b" " * 5000
+        reply(handler, 200, b"<html>" + padding + b"<a href='/next'>next</a></html>")
+
+    with serve(respond) as (base, _):
+        srv = load_server(monkeypatch, base)
+        assert call(srv, "crawl_page", url=f"{base}/short")["body_truncated"] is False
+        assert call(srv, "crawl_page", url=f"{base}/long")["body_truncated"] is True
+
+
+def test_fuzz_ignores_a_redirect_cut_off_by_the_budget(monkeypatch):
+    def respond(handler):
+        if handler.path.startswith("/start"):
+            reply(handler, 302, Location="/end")
+        else:
+            reply(handler)
+
+    with serve(respond) as (base, _):
+        srv = load_server(monkeypatch, base, max_requests=3)
+        result = call(srv, "fuzz_parameter", url=f"{base}/start", method="GET", param_name="q",
+                      payloads='["zzz"]')
+    assert result["baseline_status"] == 200
+    assert result["interesting"] == []
+    assert result["tested"] == 0
+    assert "Request limit reached" in result["errors"][-1]["error"]
+
+
+@pytest.mark.parametrize("payloads", ["[1, 2]", '"text"', '{"a": 1}'])
+def test_fuzz_rejects_a_bad_list_before_sending(monkeypatch, payloads):
+    with serve(reply) as (base, seen):
+        srv = load_server(monkeypatch, base)
+        result = call(srv, "fuzz_parameter", url=f"{base}/", method="GET", param_name="q", payloads=payloads)
+    assert "array of strings" in result["error"]
+    assert seen == []
+
+
+@pytest.mark.parametrize("tool", ["crawl_page", "check_headers", "check_cookies"])
+def test_checks_say_when_they_judged_only_a_redirect(monkeypatch, tool):
+    with serve(lambda h: reply(h, 301, Location="https://other.invalid/")) as (base, _):
+        srv = load_server(monkeypatch, base)
+        assert "out of scope" in call(srv, tool, url=f"{base}/")["redirect_not_followed"]
