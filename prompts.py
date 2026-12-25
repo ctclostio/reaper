@@ -24,7 +24,7 @@ Your goal is to MAP the application's attack surface. Discover:
 5. **Security headers** — Check what security headers are present or missing.
 6. **TLS configuration** — Protocol version, certificate details.
 7. **CORS configuration** — Test for misconfigurations.
-8. **HTTP methods** — Check for dangerous methods (TRACE, PUT, DELETE) on key endpoints.
+8. **HTTP methods** — Check for dangerous methods (TRACE, PUT, DELETE) on key endpoints. check_methods really sends PUT, DELETE and PATCH, so never point it at a URL where that could change or delete data.
 
 START by crawling the target URL, then follow links to discover more of the application.
 Be thorough but efficient — prioritize breadth over depth.
