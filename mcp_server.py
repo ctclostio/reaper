@@ -108,10 +108,6 @@ async def _make_request(method, url, *, headers=None, body=None, content_type=No
 
 
 # ── MCP Server Setup ─────────────────────────────────────────
-server = Server("reaper")
-
-
-@server.list_tools()
 async def list_tools():
     return [
         Tool(name="http_request", description="Make an HTTP request (GET/POST/PUT/DELETE). Returns status, headers, truncated body.",
@@ -139,7 +135,6 @@ async def list_tools():
     ]
 
 
-@server.call_tool()
 async def call_tool(name: str, arguments: dict):
     load_state()
     result = await _dispatch(name, arguments)
@@ -290,6 +285,41 @@ async def _dispatch(name: str, args: dict):
         return {"status": "recorded", "finding_number": len(existing), "title": args["title"]}
 
     return {"error": f"Unknown tool: {name}"}
+
+
+def build_server():
+    """Register the handlers with whichever mcp SDK generation is installed."""
+    if hasattr(Server, "list_tools"):  # mcp 1.x: decorators, arguments checked by the SDK
+        srv = Server("reaper")
+        srv.list_tools()(list_tools)
+        srv.call_tool()(call_tool)
+        return srv
+
+    # mcp 2.x: constructor handlers that build the whole result. The SDK no longer
+    # checks arguments or turns exceptions into tool errors, so do both here.
+    import jsonschema
+    from mcp.types import CallToolResult, ListToolsResult
+
+    async def on_list_tools(ctx, params):
+        return ListToolsResult(tools=await list_tools())
+
+    async def on_call_tool(ctx, params):
+        args = params.arguments or {}
+        try:
+            schema = next((t.input_schema for t in await list_tools() if t.name == params.name), None)
+            if schema is not None:
+                jsonschema.validate(args, schema)
+            return CallToolResult(content=await call_tool(params.name, args))
+        except jsonschema.ValidationError as e:
+            message = f"Input validation error: {e.message}"
+        except Exception as e:
+            message = f"{type(e).__name__}: {e}"
+        return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
+
+    return Server("reaper", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+
+
+server = build_server()
 
 
 async def main():
