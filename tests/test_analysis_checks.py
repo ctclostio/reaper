@@ -1,0 +1,105 @@
+"""Header, cookie, CORS, TLS and method checks of mcp_server.py, run against a throwaway localhost server."""
+
+import asyncio
+import importlib.util
+import sys
+import threading
+import types
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def mcp(monkeypatch):
+    # Stand-ins for the MCP SDK: only _dispatch is exercised here
+    passthrough = lambda self: lambda handler: handler
+    fakes = {
+        "mcp": {},
+        "mcp.server": {"Server": type("Server", (), {
+            "__init__": lambda self, name: None, "list_tools": passthrough, "call_tool": passthrough})},
+        "mcp.server.stdio": {"stdio_server": None},
+        "mcp.types": {"Tool": None, "TextContent": None},
+    }
+    for name, attrs in fakes.items():
+        fake = types.ModuleType(name)
+        vars(fake).update(attrs)
+        monkeypatch.setitem(sys.modules, name, fake)
+    module = _load("reaper_mcp_under_test", ROOT / "mcp_server.py")
+    monkeypatch.setattr(module, "STATE_FILE", "")
+    # Whatever port the local test server gets; tests/test_scope.py covers the real check
+    monkeypatch.setattr(module, "is_in_scope", lambda url: "://127.0.0.1:" in url)
+    monkeypatch.setattr(module, "request_count", 0)
+    return module
+
+
+@pytest.fixture
+def serve():
+    """serve(respond) starts a server; respond(method, headers) -> (status, headers, body)."""
+    servers = []
+
+    def start(respond):
+        class Handler(BaseHTTPRequestHandler):
+            def handle_any(self):
+                status, headers, body = respond(self.command, self.headers)
+                self.send_response_only(status)
+                for key, value in headers:
+                    self.send_header(key, value)
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_OPTIONS = do_PUT = do_DELETE = do_TRACE = do_PATCH = handle_any
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return f"http://127.0.0.1:{server.server_port}/"
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def call_mcp(module, name, url):
+    return asyncio.run(module._dispatch(name, {"url": url}))
+
+
+# ── Cookies ──────────────────────────────────────────────────
+COOKIES = [
+    "good=1; Path=/; Secure; HttpOnly; SameSite=Lax",
+    "__Secure-sid=httponly; Path=/secure; SameSite = None",
+]
+
+
+def test_mcp_cookies_all_reported_and_flags_read_from_attributes(mcp, serve):
+    url = serve(lambda m, h: (200, [("Set-Cookie", c) for c in COOKIES], b""))
+    assert call_mcp(mcp, "check_cookies", url)["cookies"] == [
+        {"name": "good", "issues": []},
+        {"name": "__Secure-sid", "issues": ["Missing Secure", "Missing HttpOnly", "SameSite issue"]},
+    ]
+
+
+def test_cookies_set_on_a_redirect_are_reported(mcp, serve):
+    pages = [(200, [("Set-Cookie", "b=2")], b""), (302, [("Location", "/home"), ("Set-Cookie", "a=1")], b"")]
+    url = serve(lambda m, h: pages.pop())
+    assert [c["name"] for c in call_mcp(mcp, "check_cookies", url)["cookies"]] == ["a", "b"]
+
+
+def test_repeated_headers_are_joined_not_dropped(mcp, serve):
+    url = serve(lambda m, h: (200, [("X-Tag", "one"), ("X-Tag", "two")], b""))
+    assert asyncio.run(mcp._make_request("GET", url))["headers"]["X-Tag"] == "one, two"

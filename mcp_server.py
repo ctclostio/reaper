@@ -63,6 +63,21 @@ _ssl_ctx.check_hostname = False
 _ssl_ctx.verify_mode = ssl.CERT_NONE
 
 
+def _header_dict(msg):
+    """dict(msg) keeps only the first of several same-named headers; join them instead."""
+    return {k: ", ".join(msg.get_all(k)) for k in msg.keys()}
+
+
+def _parse_set_cookie(raw):
+    """Split a Set-Cookie value into its cookie name and a dict of lower-cased attributes."""
+    pair, *rest = raw.split(";")
+    attrs = {}
+    for part in rest:
+        key, _, value = part.partition("=")
+        attrs[key.strip().lower()] = value.strip().lower()
+    return pair.split("=", 1)[0].strip(), attrs
+
+
 class _RedirectRecorder(urllib.request.HTTPRedirectHandler):
     """Notes where a redirect leads instead of following it.
 
@@ -145,7 +160,8 @@ def _sync_request(req):
                 resp = e
                 status_code = e.code
             with resp:
-                resp_headers = dict(resp.headers)
+                resp_headers = _header_dict(resp.headers)
+                set_cookies = resp.headers.get_all("Set-Cookie") or []
                 body_raw = resp.read(MAX_READ)
         except Exception:
             if req.deadline.expired:
@@ -157,6 +173,7 @@ def _sync_request(req):
     return {
         "status_code": status_code,
         "headers": resp_headers,
+        "set_cookies": set_cookies,
         "body": body_text[:MAX_BODY],
         "body_truncated": len(body_text) > MAX_BODY,
         "body_length": len(body_text),
@@ -196,9 +213,13 @@ async def _make_request(method, url, *, headers=None, body=None, content_type=No
         body_bytes = body.encode() if body else None
         req = urllib.request.Request(url, data=body_bytes, headers=req_headers, method=method.upper())
         hops = 0
+        set_cookies = []
         while True:
             url = req.full_url
             result, req = await asyncio.to_thread(_sync_request, req)
+            # A login usually sets its cookie on the redirect, not on the page after it
+            set_cookies += result["set_cookies"]
+            result["set_cookies"] = set_cookies
             if req is None:
                 break
             refused = f"More than {MAX_REDIRECTS} redirects" if hops >= MAX_REDIRECTS else _spend_request(req.full_url)
@@ -292,14 +313,13 @@ async def _dispatch(name: str, args: dict):
         if "error" in result:
             return result
         cookies = []
-        for k, v in result["headers"].items():
-            if k.lower() == "set-cookie":
-                fl = v.lower()
-                issues = []
-                if "secure" not in fl: issues.append("Missing Secure")
-                if "httponly" not in fl: issues.append("Missing HttpOnly")
-                if "samesite" not in fl or "samesite=none" in fl: issues.append("SameSite issue")
-                cookies.append({"name": v.split("=")[0].strip(), "issues": issues})
+        for raw in result["set_cookies"]:
+            cookie_name, attrs = _parse_set_cookie(raw)
+            issues = []
+            if "secure" not in attrs: issues.append("Missing Secure")
+            if "httponly" not in attrs: issues.append("Missing HttpOnly")
+            if attrs.get("samesite") not in ("strict", "lax"): issues.append("SameSite issue")
+            cookies.append({"name": cookie_name, "issues": issues})
         return {"url": args["url"], "cookies": cookies}
 
     elif name == "check_cors":
