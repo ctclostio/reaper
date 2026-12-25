@@ -27,6 +27,7 @@ SCOPE = os.environ.get("REAPER_SCOPE", TARGET_URL)
 MAX_REQUESTS = int(os.environ.get("REAPER_MAX_REQUESTS", "500"))
 REQUEST_TIMEOUT = int(os.environ.get("REAPER_TIMEOUT", "10"))
 MAX_BODY = 5000
+MAX_REDIRECTS = 10
 
 # State file for cross-process state sharing
 STATE_FILE = os.environ.get("REAPER_STATE_FILE", "")
@@ -59,47 +60,82 @@ _ssl_ctx.check_hostname = False
 _ssl_ctx.verify_mode = ssl.CERT_NONE
 
 
-def _sync_request(method, url, req_headers, body_bytes):
-    """Sync HTTP request using urllib — httpx has connectivity issues on Windows/WSL."""
-    req = urllib.request.Request(url, data=body_bytes, headers=req_headers, method=method.upper())
+class _RedirectRecorder(urllib.request.HTTPRedirectHandler):
+    """Notes where a redirect leads instead of following it.
+
+    urllib would follow up to 10 hops by itself, past the scope check and the
+    request budget. _make_request checks and counts every hop instead.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        req.redirect = super().redirect_request(req, fp, code, msg, headers, newurl)
+        return None  # urllib then hands back the redirect response itself
+
+
+_opener = urllib.request.build_opener(
+    urllib.request.HTTPSHandler(context=_ssl_ctx), _RedirectRecorder
+)
+
+
+def _sync_request(req):
+    """Sync HTTP request using urllib — httpx has connectivity issues on Windows/WSL.
+
+    Sends exactly one request. Returns the result and the request that a
+    redirect asks for next, or None."""
+    req.redirect = None
     try:
-        resp = urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT, context=_ssl_ctx)
+        resp = _opener.open(req, timeout=REQUEST_TIMEOUT)
         status_code = resp.status
-        resp_headers = dict(resp.headers)
-        body_raw = resp.read()
-        body_text = body_raw.decode("utf-8", errors="replace")
-        final_url = resp.url or url
     except urllib.error.HTTPError as e:
+        resp = e
         status_code = e.code
-        resp_headers = dict(e.headers)
-        body_raw = e.read()
-        body_text = body_raw.decode("utf-8", errors="replace")
-        final_url = url
+    with resp:
+        resp_headers = dict(resp.headers)
+        body_text = resp.read().decode("utf-8", errors="replace")
     return {
         "status_code": status_code,
         "headers": resp_headers,
         "body": body_text[:MAX_BODY],
         "body_truncated": len(body_text) > MAX_BODY,
         "body_length": len(body_text),
-        "url": final_url,
-    }
+        "url": req.full_url,
+    }, req.redirect
+
+
+def _spend_request(url):
+    """Take one request from the budget. Returns why it may not be sent, or None."""
+    global request_count
+    if not is_in_scope(url):
+        return f"URL out of scope: {url}"
+    if request_count >= MAX_REQUESTS:
+        return f"Request limit reached ({MAX_REQUESTS})"
+    request_count += 1
+    save_state()
+    return None
 
 
 async def _make_request(method, url, *, headers=None, body=None, content_type=None):
-    global request_count
-    if not is_in_scope(url):
-        return {"error": f"URL out of scope: {url}"}
-    if request_count >= MAX_REQUESTS:
-        return {"error": f"Request limit reached ({MAX_REQUESTS})"}
-    request_count += 1
-    save_state()
+    refused = _spend_request(url)
+    if refused:
+        return {"error": refused}
     req_headers = headers or {}
     if content_type:
         req_headers["Content-Type"] = content_type
     req_headers.setdefault("User-Agent", "Reaper/1.0 (Security Scanner)")
     try:
         body_bytes = body.encode() if body else None
-        result = await asyncio.to_thread(_sync_request, method, url, req_headers, body_bytes)
+        req = urllib.request.Request(url, data=body_bytes, headers=req_headers, method=method.upper())
+        hops = 0
+        while True:
+            url = req.full_url
+            result, req = await asyncio.to_thread(_sync_request, req)
+            if req is None:
+                break
+            refused = f"More than {MAX_REDIRECTS} redirects" if hops >= MAX_REDIRECTS else _spend_request(req.full_url)
+            if refused:
+                result["redirect_not_followed"] = refused
+                break
+            hops += 1
         result["request_number"] = request_count
         result["requests_remaining"] = MAX_REQUESTS - request_count
         return result

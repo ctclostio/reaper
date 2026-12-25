@@ -1,9 +1,12 @@
 """Scope checks: which URLs may be requested, and where a response may lead."""
 
+import asyncio
 import importlib
 import importlib.util
 import sys
+import threading
 import types
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -19,6 +22,7 @@ if "reaper" not in sys.modules:
     _spec.loader.exec_module(sys.modules["reaper"])
 
 from reaper.config import ScanConfig  # noqa: E402
+from reaper.models import ScanState  # noqa: E402
 
 
 def _load_mcp_server():
@@ -137,3 +141,96 @@ def test_default_scope_is_the_target_site():
     cfg = ScanConfig("http://target.test:8000/app?x=1")
     assert cfg.is_in_scope("http://target.test:8000/other")
     assert not cfg.is_in_scope("http://target.test/")
+
+
+class _Site:
+    """Local HTTP server that records the paths it was asked for."""
+
+    def __init__(self, routes):
+        self.seen = []
+        site = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                site.seen.append(self.path)
+                location = routes.get(self.path)
+                self.send_response(302 if location else 200)
+                if location:
+                    self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def sites():
+    other = _Site({})
+    target = _Site({"/out": other.url + "/landed", "/hop": "/out", "/in": "/page", "/up": "/app/../private"})
+    yield target, other
+    target.close()
+    other.close()
+
+
+@pytest.fixture(params=["mcp_server", "http_tools"])
+def fetch(request, monkeypatch):
+    """Both request functions: fetch(url, scope)."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    if request.param == "http_tools":
+        pytest.importorskip("httpx")
+        http_tools = importlib.import_module("reaper.tools.http_tools")
+
+        def run(url, scope):
+            cfg = ScanConfig(url, allowed_scope=[scope])
+            return asyncio.run(http_tools._make_request("GET", url, config=cfg, state=ScanState(url)))
+        return run
+
+    mcp_server = _load_mcp_server()
+
+    def run(url, scope):
+        monkeypatch.setattr(mcp_server, "SCOPE", scope)
+        return asyncio.run(mcp_server._make_request("GET", url))
+    return run
+
+
+@pytest.mark.parametrize("path", ["/out", "/hop"])
+def test_redirect_to_other_site_is_not_followed(sites, fetch, path):
+    target, other = sites
+    result = fetch(target.url + path, target.url)
+    assert other.seen == []
+    assert result["status_code"] == 302
+    assert other.url + "/landed" in result["redirect_not_followed"]
+
+
+def test_redirect_within_scope_is_followed(sites, fetch):
+    target, _ = sites
+    result = fetch(target.url + "/in", target.url)
+    assert target.seen == ["/in", "/page"]
+    assert (result["status_code"], result["url"]) == (200, target.url + "/page")
+    assert "redirect_not_followed" not in result
+
+
+def test_unused_http_tools_count_redirect_hops(sites):
+    pytest.importorskip("httpx")
+    http_tools = importlib.import_module("reaper.tools.http_tools")
+    target, _ = sites
+    cfg, state = ScanConfig(target.url, max_requests=1), ScanState(target.url)
+    result = asyncio.run(http_tools._make_request("GET", target.url + "/in", config=cfg, state=state))
+    assert (target.seen, state.request_count) == (["/in"], 1)
+    assert "Request limit reached" in result["redirect_not_followed"]
+
+
+def test_redirect_out_of_path_scope_is_not_followed(sites, fetch):
+    target, _ = sites
+    result = fetch(target.url + "/up", target.url + "/up")
+    assert target.seen == ["/up"]
+    assert result["status_code"] == 302

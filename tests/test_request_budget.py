@@ -1,0 +1,154 @@
+"""The MCP server's request budget, checked against a throwaway local server."""
+
+import asyncio
+import contextlib
+import importlib.util
+import sys
+import threading
+import types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+SERVER_PY = Path(__file__).resolve().parent.parent / "mcp_server.py"
+
+
+class _StubServer:
+    """Stands in for mcp.server.Server; the tests call _dispatch directly."""
+
+    def __init__(self, name):
+        pass
+
+    def list_tools(self):
+        return lambda fn: fn
+
+    call_tool = list_tools
+
+
+def load_server(monkeypatch, scope, max_requests=100, timeout=5):
+    """Import a fresh copy of mcp_server.py with its own counter and settings."""
+    monkeypatch.setenv("REAPER_TARGET", scope)
+    monkeypatch.setenv("REAPER_SCOPE", scope)
+    monkeypatch.setenv("REAPER_MAX_REQUESTS", str(max_requests))
+    monkeypatch.setenv("REAPER_TIMEOUT", str(timeout))
+    monkeypatch.delenv("REAPER_STATE_FILE", raising=False)
+    stubs = {
+        "mcp": types.ModuleType("mcp"),
+        "mcp.server": types.SimpleNamespace(Server=_StubServer),
+        "mcp.server.stdio": types.SimpleNamespace(stdio_server=None),
+        "mcp.types": types.SimpleNamespace(Tool=dict, TextContent=dict),
+    }
+    spec = importlib.util.spec_from_file_location("reaper_mcp_server_under_test", SERVER_PY)
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, stubs):
+        spec.loader.exec_module(module)
+    return module
+
+
+def call(module, tool, **args):
+    return asyncio.run(module._dispatch(tool, args))
+
+
+@contextlib.contextmanager
+def serve(respond):
+    """Run respond(handler) for every request; yields (base_url, requests seen)."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def handle_one(self):
+            seen.append((self.command, self.path))
+            with contextlib.suppress(OSError):
+                respond(self)
+
+        do_GET = do_POST = do_PUT = do_DELETE = handle_one
+        do_OPTIONS = do_TRACE = do_PATCH = do_HEAD = handle_one
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    httpd.daemon_threads = True
+    httpd.block_on_close = False
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_port}", seen
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def reply(handler, status=200, body=b"ok", **headers):
+    handler.send_response(status)
+    for name, value in headers.items():
+        handler.send_header(name.replace("_", "-"), value)
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def redirect_chain(handler):
+    """/3 -> /2 -> /1 -> /0, which answers."""
+    left = int(handler.path.strip("/"))
+    if left:
+        reply(handler, 302, Location=f"/{left - 1}")
+    else:
+        reply(handler)
+
+
+def test_each_redirect_hop_is_counted(monkeypatch):
+    with serve(redirect_chain) as (base, seen):
+        srv = load_server(monkeypatch, base)
+        result = call(srv, "http_request", method="GET", url=f"{base}/3")
+    assert result["status_code"] == 200
+    assert result["url"] == f"{base}/0"
+    assert len(seen) == 4
+    assert srv.request_count == 4
+    assert result["request_number"] == 4
+
+
+def test_redirects_stop_when_the_budget_is_used_up(monkeypatch):
+    with serve(redirect_chain) as (base, seen):
+        srv = load_server(monkeypatch, base, max_requests=2)
+        result = call(srv, "http_request", method="GET", url=f"{base}/3")
+    assert len(seen) == 2
+    assert result["status_code"] == 302
+    assert "Request limit reached" in result["redirect_not_followed"]
+
+
+def test_redirect_out_of_scope_is_not_followed(monkeypatch):
+    with serve(reply) as (other, other_seen):
+        with serve(lambda h: reply(h, 302, Location=f"{other}/x")) as (base, _):
+            srv = load_server(monkeypatch, base)
+            result = call(srv, "http_request", method="GET", url=f"{base}/")
+    assert other_seen == []
+    assert result["status_code"] == 302
+    assert "out of scope" in result["redirect_not_followed"]
+
+
+def test_redirect_loop_ends(monkeypatch):
+    with serve(lambda h: reply(h, 302, Location="/")) as (base, seen):
+        srv = load_server(monkeypatch, base)
+        result = call(srv, "http_request", method="GET", url=f"{base}/")
+    assert result["status_code"] == 302
+    assert len(seen) == srv.request_count == srv.MAX_REDIRECTS + 1
+
+
+def test_post_is_redirected_as_get_without_its_body(monkeypatch):
+    got = {}
+
+    def respond(handler):
+        if handler.path == "/form":
+            reply(handler, 303, Location="/done")
+        else:
+            got.update(method=handler.command, headers=dict(handler.headers))
+            reply(handler)
+
+    with serve(respond) as (base, _):
+        srv = load_server(monkeypatch, base)
+        call(srv, "http_request", method="POST", url=f"{base}/form", body="a=1",
+             content_type="application/x-www-form-urlencoded")
+    assert got["method"] == "GET"
+    assert "Content-Length" not in got["headers"]
+    assert "Content-Type" not in got["headers"]

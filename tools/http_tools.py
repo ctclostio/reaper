@@ -10,6 +10,7 @@ from bs4 import BeautifulSoup
 
 
 MAX_BODY_LENGTH = 5000
+MAX_REDIRECTS = 10
 
 
 async def _make_request(
@@ -41,7 +42,7 @@ async def _make_request(
     try:
         async with httpx.AsyncClient(
             verify=False,  # Accept self-signed certs for testing
-            follow_redirects=True,
+            follow_redirects=False,  # followed below, while in scope
             timeout=timeout or config.request_timeout,
         ) as client:
             resp = await client.request(
@@ -50,10 +51,26 @@ async def _make_request(
                 headers=req_headers,
                 content=body.encode() if body else None,
             )
+            refused = None
+            for hop in range(MAX_REDIRECTS + 1):
+                if resp.next_request is None:
+                    break
+                if hop == MAX_REDIRECTS:
+                    refused = f"More than {MAX_REDIRECTS} redirects"
+                    break
+                next_url = str(resp.next_request.url)
+                if not config.is_in_scope(next_url):
+                    refused = f"URL out of scope: {next_url}"
+                    break
+                if state.request_count >= config.max_requests:
+                    refused = f"Request limit reached ({config.max_requests})"
+                    break
+                state.request_count += 1
+                resp = await client.send(resp.next_request)
             body_text = resp.text[:MAX_BODY_LENGTH]
             truncated = len(resp.text) > MAX_BODY_LENGTH
 
-            return {
+            result = {
                 "status_code": resp.status_code,
                 "headers": dict(resp.headers),
                 "body": body_text,
@@ -62,6 +79,9 @@ async def _make_request(
                 "url": str(resp.url),
                 "request_number": state.request_count,
             }
+            if refused:
+                result["redirect_not_followed"] = refused
+            return result
     except httpx.TimeoutException:
         return {"error": f"Request timed out after {config.request_timeout}s", "url": url}
     except httpx.ConnectError as e:
