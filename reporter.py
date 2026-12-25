@@ -2,11 +2,62 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from pathlib import Path
 from collections import Counter
 
 from .models import ScanState, Severity
+
+
+# Finding text quotes whatever the target sent back, so none of it may act as
+# Markdown or HTML in the report.
+
+def _visible(text: str) -> str:
+    """Show control characters and lone surrogates as escapes instead of emitting them."""
+    return re.sub(r"[^\n\r\t -~\xa0-\ud7ff\ue000-\U0010ffff]",
+                  lambda m: m.group().encode("unicode_escape").decode("ascii"), text)
+
+
+def _escape(text: str) -> str:
+    """Escape Markdown and HTML syntax, leaving underscores inside words alone."""
+    return re.sub(r"[\\`*\[\]<&~|]|(?<![^\W_])_|_(?![^\W_])", r"\\\g<0>", _visible(text))
+
+
+def _inline(text: str) -> str:
+    """Escape text that has to stay on one line."""
+    return " ".join(_escape(text).split())
+
+
+def _code(text: str) -> str:
+    """Wrap text in a code span that backticks in it cannot close."""
+    text = " ".join(_visible(text).split())
+    ticks = "`" * (max(map(len, re.findall("`+", text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{ticks}{pad}{text}{pad}{ticks}"
+
+
+def _fence(text: str) -> list[str]:
+    """Wrap text in a code block that backticks in it cannot close."""
+    text = _visible(text)
+    ticks = "`" * max(3, max(map(len, re.findall("`+", text)), default=0) + 1)
+    return [ticks, text, ticks]
+
+
+def _prose(text: str) -> str:
+    """Escape multi-line text, keeping its line breaks, lists and code."""
+    text = "\n".join(text.splitlines())
+    out = []
+    for i, block in enumerate(re.split(r"(?ms)^ *```[\w+-]*\n(.*?)\n? *```$", text)):
+        if i % 2:
+            out.extend(["", *_fence(block)])
+            continue
+        for line in block.strip("\n").split("\n"):
+            parts = re.split(r"((?<!`)`[^`]+`(?!`))", line)
+            line = "".join(_code(p[1:-1]) if j % 2 else _escape(p) for j, p in enumerate(parts))
+            # A leading #, = or - run would start a heading or rule
+            out.append(re.sub(r"^(\s*)(?=#|=|-+\s*$)", r"\1\\", line))
+    return "\n".join(out)
 
 
 def generate_report(state: ScanState, duration_seconds: float, output_dir: str) -> str:
@@ -63,24 +114,20 @@ def generate_report(state: ScanState, duration_seconds: float, output_dir: str) 
 
     for i, finding in enumerate(sorted_findings, 1):
         lines.extend([
-            f"### {i}. [{finding.severity.value}] {finding.title}",
+            f"### {i}. [{finding.severity.value}] {_inline(finding.title)}",
             "",
-            f"**OWASP Category:** {finding.owasp_category}",
-            f"**URL:** `{finding.url}`",
+            f"**OWASP Category:** {_inline(finding.owasp_category)}",
+            f"**URL:** {_code(finding.url)}",
             "",
             "**Evidence:**",
             "",
-            f"```",
-            finding.evidence,
-            "```",
+            *_fence(finding.evidence),
             "",
             "**Reproduction:**",
             "",
-            "```",
-            finding.reproduction_steps,
-            "```",
+            *_fence(finding.reproduction_steps),
             "",
-            f"**Remediation:** {finding.remediation}",
+            f"**Remediation:** {_prose(finding.remediation)}",
             "",
             "---",
             "",
