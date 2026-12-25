@@ -148,3 +148,23 @@ def test_handlers_register_through_mcp_1x_decorators(reaper, monkeypatch):
     monkeypatch.setattr(reaper, "Server", DecoratorServer)
     assert reaper.build_server().name == "reaper"
     assert registered == {"list_tools": reaper.list_tools, "call_tool": reaper.call_tool}
+
+
+def test_a_failed_write_keeps_what_was_recorded(reaper, monkeypatch):
+    finding = dict(title="t", severity="LOW", owasp_category="A05", url="u", evidence="e",
+                   reproduction_steps="r", remediation="m")
+    assert call(reaper, "record_finding", **finding)["finding_number"] == 1
+    findings = Path(reaper.STATE_FILE).with_name("findings.json")
+    before = findings.read_text()
+
+    def stopped_halfway(self, text, *args, **kwargs):
+        with open(self, "w") as f:
+            f.write(text[: len(text) // 2])
+        raise OSError("stopped")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", stopped_halfway)
+        with pytest.raises(OSError):
+            call(reaper, "record_finding", **finding)
+    assert findings.read_text() == before
+    assert call(reaper, "record_finding", **finding)["finding_number"] == 2

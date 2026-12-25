@@ -45,13 +45,21 @@ def load_state():
         request_count = data.get("request_count", 0)
 
 
+def _write_json(path, data):
+    """Replace the file in one step: the server can be stopped at any moment."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    os.replace(tmp, path)
+
+
 def save_state():
     if STATE_FILE:
         existing = {}
         if Path(STATE_FILE).exists():
             existing = json.loads(Path(STATE_FILE).read_text())
         existing["request_count"] = request_count
-        Path(STATE_FILE).write_text(json.dumps(existing))
+        _write_json(STATE_FILE, existing)
 
 
 def is_in_scope(url: str) -> bool:
@@ -511,7 +519,7 @@ async def _dispatch(name: str, args: dict):
         findings_file = Path(STATE_FILE).parent / "findings.json" if STATE_FILE else Path("findings.json")
         existing = json.loads(findings_file.read_text()) if findings_file.exists() else []
         existing.append({"title": args["title"], "severity": args["severity"], "owasp_category": args["owasp_category"], "url": args["url"], "evidence": args["evidence"], "reproduction_steps": args["reproduction_steps"], "remediation": args["remediation"]})
-        findings_file.write_text(json.dumps(existing, indent=2))
+        _write_json(findings_file, existing)
         return {"status": "recorded", "finding_number": len(existing), "title": args["title"]}
 
     return {"error": f"Unknown tool: {name}"}
