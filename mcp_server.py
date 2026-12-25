@@ -227,6 +227,22 @@ def _sync_tls_info(host, port):
             return {"protocol": ssock.version(), "cipher": ssock.cipher(), "expires": cert.get("notAfter", "")}
 
 
+def _outdated_tls_version(host, port):
+    """The version negotiated when only TLS 1.0 and 1.1 are offered, or None."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        ctx.set_ciphers("DEFAULT:@SECLEVEL=0")  # OpenSSL 3 refuses both versions otherwise
+        ctx.minimum_version = ssl.TLSVersion.TLSv1
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_1
+        with socket.create_connection((host, port), timeout=REQUEST_TIMEOUT) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+                return ssock.version()
+    except (OSError, ValueError):
+        return None
+
+
 def _spend_request(url):
     """Take one request from the budget. Returns why it may not be sent, or None."""
     global request_count
@@ -409,6 +425,15 @@ async def _dispatch(name: str, args: dict):
         parsed = urlparse(url)
         try:
             return await asyncio.to_thread(_sync_tls_info, parsed.hostname, parsed.port or 443)
+        except ssl.SSLCertVerificationError as e:
+            return {"issue": f"SSL certificate error: {e}", "severity": "HIGH"}
+        except (ssl.SSLError, ConnectionResetError) as e:
+            # The default context refuses anything below TLS 1.2, so look why the handshake failed
+            if not _spend_request(url):
+                outdated = await asyncio.to_thread(_outdated_tls_version, parsed.hostname, parsed.port or 443)
+                if outdated:
+                    return {"protocol": outdated, "issue": f"Outdated TLS version: {outdated}", "severity": "HIGH"}
+            return {"error": str(e)}
         except Exception as e:
             return {"error": str(e)}
 

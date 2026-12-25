@@ -2,6 +2,10 @@
 
 import asyncio
 import importlib.util
+import shutil
+import socket
+import ssl
+import subprocess
 import sys
 import threading
 import types
@@ -174,3 +178,64 @@ def test_security_headers(mcp, monkeypatch, url, change, flagged):
 
     monkeypatch.setattr(mcp, "_make_request", fake_request)
     assert [i["header"] for i in call_mcp(mcp, "check_headers", url)["issues"]] == flagged
+
+
+# ── TLS ──────────────────────────────────────────────────────
+@pytest.fixture
+def serve_tls(tmp_path):
+    """serve_tls(version) starts a server with a self-signed certificate, on that version only."""
+    openssl = shutil.which("openssl")
+    if not openssl:
+        pytest.skip("needs the openssl command to make a certificate")
+    pem = tmp_path / "server.pem"
+    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-subj", "/CN=127.0.0.1", "-keyout", str(pem), "-out", str(tmp_path / "cert.pem")],
+                   check=True, capture_output=True)
+    pem.write_text(pem.read_text() + (tmp_path / "cert.pem").read_text())
+    listeners = []
+
+    def start(version):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(pem)
+        ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+        ctx.minimum_version = ctx.maximum_version = version
+        listener = socket.create_server(("127.0.0.1", 0))
+        listeners.append(listener)
+
+        def loop():
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                try:
+                    with conn, ctx.wrap_socket(conn, server_side=True) as tls:
+                        tls.recv(1)
+                except OSError:
+                    pass
+
+        threading.Thread(target=loop, daemon=True).start()
+        return f"https://127.0.0.1:{listener.getsockname()[1]}/"
+
+    yield start
+    for listener in listeners:
+        listener.close()
+
+
+@pytest.mark.filterwarnings("ignore:ssl.TLSVersion:DeprecationWarning")
+@pytest.mark.parametrize("version, issue, connections", [
+    (ssl.TLSVersion.TLSv1, "Outdated TLS version: TLSv1", 2),
+    (ssl.TLSVersion.TLSv1_1, "Outdated TLS version: TLSv1.1", 2),
+    (ssl.TLSVersion.TLSv1_2, "SSL certificate error: ", 1),
+])
+def test_tls_problems_are_issues_not_errors(mcp, serve_tls, version, issue, connections):
+    url = serve_tls(version)
+    result = call_mcp(mcp, "check_tls", url)
+    assert result["issue"].startswith(issue)
+    assert result["severity"] == "HIGH"
+    assert mcp.request_count == connections  # the second look is a request too
+
+
+def test_tls_handshake_with_a_plain_http_server_stays_an_error(mcp, serve):
+    url = serve(lambda m, h: (200, [], b"")).replace("http:", "https:")
+    assert set(call_mcp(mcp, "check_tls", url)) == {"error"}
