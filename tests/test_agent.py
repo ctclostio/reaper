@@ -152,3 +152,13 @@ def test_half_written_files_do_not_end_the_scan(tmp_path, fake_cli):
 def test_odd_severity_keeps_the_finding(tmp_path, fake_cli):
     fake_cli(record(finding(severity="high"), finding(title="Other", severity="moderate")))
     assert [f.severity.value for f in run_phase(tmp_path).findings] == ["HIGH", "INFO"]
+
+
+def test_findings_are_told_apart_by_title_and_url(tmp_path, fake_cli):
+    first, other_url = finding(), finding(url=TARGET + "/b")
+    fake_cli(record(first))
+    state = run_phase(tmp_path)
+    fake_cli(record(first, other_url))
+    for _ in range(2):  # the file keeps the findings of earlier phases
+        state = run_phase(tmp_path, "exploitation", state)
+    assert [f.url for f in state.findings] == [TARGET + "/a", TARGET + "/b"]

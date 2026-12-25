@@ -174,10 +174,10 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
             broken_path = findings_path.replace(findings_path.with_name(f"findings.{phase}.broken.json"))
             state.problems.append(f"{phase} phase: some findings could not be read; see {broken_path}")
 
-    # Only add new findings
-    existing_titles = {f.title for f in state.findings}
+    # Only add findings that no earlier phase had. The same title on another URL is another finding.
+    existing = {(f.title, f.url) for f in state.findings}
     for f in findings_data:
-        if f["title"] not in existing_titles:
+        if (f["title"], f["url"]) not in existing:
             state.findings.append(Finding(
                 title=f["title"],
                 severity=parse_severity(f["severity"]),
