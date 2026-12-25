@@ -1,0 +1,46 @@
+"""CLI tests. A stand-in `claude` that fails is put on PATH, so nothing is ever scanned."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+TARGET = "http://127.0.0.1:9"
+
+
+@pytest.fixture
+def reaper(tmp_path):
+    """Run `python -m reaper`, whatever the checkout directory is called."""
+    packages = tmp_path / "packages"
+    packages.mkdir()
+    (packages / "reaper").symlink_to(REPO, target_is_directory=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "claude"
+    fake.write_text("#!/bin/sh\necho 'not logged in' >&2\nexit 1\n")
+    fake.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+           "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(tmp_path)}
+
+    def run(*args, stdin="n\n"):
+        return subprocess.run([sys.executable, "-m", "reaper", *args], cwd=packages, env=env,
+                              input=stdin, capture_output=True, text=True, timeout=60)
+
+    return run
+
+
+@pytest.mark.parametrize("target", ["example.com", "localhost:3000", "ftp://example.com", "http://", "http://host:port"])
+def test_target_must_be_an_http_url(reaper, target):
+    result = reaper(target)
+    assert result.returncode == 2
+    assert "http:// or https:// URL" in result.stderr
+
+
+def test_valid_target_reaches_the_prompt(reaper):
+    result = reaper(TARGET)
+    assert result.returncode == 0
+    assert f"Scope: ['{TARGET}']" in result.stdout
+    assert "Scan cancelled." in result.stdout

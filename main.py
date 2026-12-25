@@ -4,6 +4,7 @@ import argparse
 import time
 import sys
 import os
+from urllib.parse import urlparse
 
 # Force UTF-8 output on Windows
 if sys.platform == "win32":
@@ -23,11 +24,24 @@ BANNER = """
 """
 
 
+def http_url(value: str) -> str:
+    """argparse type: an absolute http(s) URL with a host."""
+    try:
+        parsed = urlparse(value)
+        valid = parsed.scheme in ("http", "https") and parsed.hostname
+        parsed.port  # raises ValueError if it isn't a number
+    except ValueError:
+        valid = False
+    if not valid:
+        raise argparse.ArgumentTypeError(f"{value!r} is not an http:// or https:// URL")
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Reaper - AI-powered black-box pentesting tool",
     )
-    parser.add_argument("target", help="Target URL to test (e.g. https://example.com)")
+    parser.add_argument("target", type=http_url, help="Target URL to test (e.g. https://example.com)")
     parser.add_argument("--scope", nargs="*", help="Allowed URL prefixes (default: target domain)")
     parser.add_argument("--max-requests", type=int, default=500, help="Maximum HTTP requests (default: 500)")
     parser.add_argument("--timeout", type=int, default=10, help="Request timeout in seconds (default: 10)")
