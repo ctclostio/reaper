@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import time
 import tempfile
 import os
@@ -50,7 +51,7 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
     mcp_config = {
         "mcpServers": {
             "reaper": {
-                "command": "python",
+                "command": sys.executable,
                 "args": [str(Path(__file__).parent / "mcp_server.py")],
                 "env": {
                     "REAPER_TARGET": config.target_url,

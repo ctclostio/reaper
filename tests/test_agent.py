@@ -73,3 +73,10 @@ def test_cli_runs_in_the_working_directory(tmp_path, fake_cli):
     fake_cli("(phase_dir / 'cwd').write_text(str(pathlib.Path.cwd()))\n" + OK)
     run_phase(tmp_path)
     assert (tmp_path / "work" / "cwd").read_text() == str((tmp_path / "work").resolve())
+
+
+def test_mcp_server_uses_the_running_interpreter(tmp_path, fake_cli):
+    fake_cli(OK)
+    run_phase(tmp_path)
+    server = json.loads((tmp_path / "work" / "mcp_config.json").read_text())["mcpServers"]["reaper"]
+    assert server["command"] == sys.executable
