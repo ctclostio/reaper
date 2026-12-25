@@ -70,6 +70,13 @@ The MCP server exposes 11 pentesting tools:
 | `load_payloads` | Load curated payload lists (sqli, xss, ssti, traversal, ssrf) |
 | `record_finding` | Record a confirmed vulnerability with evidence |
 
+## Scope and Limits
+
+- **Scope.** A request is only sent when its scheme, host and port match a `--scope` entry exactly and its path is the entry's path or below it. By default the scope is the whole site of the target URL, for that scheme and port only: other ports, subdomains and the `https://` version of an `http://` target need their own entry. URLs that contain a user name or password are refused.
+- **Redirects** are checked the same way. One that leaves the scope is reported but not followed, so give the address the site ends up on, for example `https://` instead of `http://`.
+- **Budget.** Every request counts towards `--max-requests`, including each redirect that is followed and each TLS check.
+- **Timeout and size.** `--timeout` covers one whole request, however slowly the target answers, and at most 1 MiB of a response is read.
+
 ## Sample Output
 
 ```
