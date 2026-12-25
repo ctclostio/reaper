@@ -6,6 +6,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 from collections import Counter
+from urllib.parse import urlparse
 
 from .models import ScanState, Severity
 
@@ -177,7 +178,8 @@ def generate_report(state: ScanState, duration_seconds: float, output_dir: str) 
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
 
-    hostname = state.target.split("//")[-1].split("/")[0].split(":")[0]
+    target = state.target if "//" in state.target else f"//{state.target}"
+    hostname = re.sub(r"[^\w.-]", "_", urlparse(target).hostname or "target")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     filename = f"reaper_report_{hostname}_{timestamp}.md"
 
