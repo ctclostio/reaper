@@ -21,7 +21,32 @@ AI Agent → MCP Server → HTTP requests → Target
 
 - Python 3.10+
 - [AI CLI](https://www.npmjs.com/package/@anthropic-ai/claude-code) installed and authenticated
-- `pip install -r requirements.txt`
+- The Python packages in `requirements.txt` (see Install)
+
+## Install
+
+The repository folder is itself the `reaper` Python package, so keep the folder name `reaper` and run the commands from the folder that contains it, not from inside it:
+
+```bash
+git clone https://github.com/ctclostio/reaper.git
+pip install -r reaper/requirements.txt
+python -m reaper --help
+```
+
+## Before You Scan
+
+**Only scan applications you own or have explicit written permission to test.** Reaper asks you to confirm before it starts, but it cannot check that you have permission.
+
+- **It can change data on the target.** Reaper submits forms, and `check_methods` sends real `PUT`, `DELETE` and `PATCH` requests. Use a test or staging copy that you can restore.
+- **Responses go to the AI model.** What the target returns, including any personal data or secrets in it, is sent to the AI provider, and evidence is written to the report.
+- **Check the findings.** The AI decides what counts as confirmed, so reproduce each finding before you act on it.
+
+To try Reaper safely, scan the bundled vulnerable app, which listens on `127.0.0.1` only:
+
+```bash
+python reaper/test_target.py                # in one terminal
+python -m reaper http://127.0.0.1:8888      # in another
+```
 
 ## Usage
 
@@ -46,10 +71,10 @@ python -m reaper <target-url> [options]
 python -m reaper http://localhost:3000
 
 # Scan with higher request budget
-python -m reaper http://target.com --max-requests 500
+python -m reaper https://staging.example.com --max-requests 1000
 
-# Restrict scope to specific paths
-python -m reaper http://target.com --scope http://target.com/api http://target.com/app
+# Restrict scope to specific paths (the target URL must be inside the scope)
+python -m reaper https://staging.example.com/app/ --scope https://staging.example.com/app/ https://staging.example.com/api/
 ```
 
 ## MCP Tools
@@ -63,7 +88,7 @@ The MCP server exposes 11 pentesting tools:
 | `check_headers` | Analyze security headers (CSP, HSTS, X-Frame-Options) |
 | `check_cookies` | Check cookie security flags (Secure, HttpOnly, SameSite) |
 | `check_cors` | Test CORS configuration with various origins |
-| `check_methods` | Test for dangerous HTTP methods (TRACE, PUT, DELETE) |
+| `check_methods` | Test for dangerous HTTP methods by sending OPTIONS, PUT, DELETE, TRACE and PATCH requests |
 | `check_tls` | Inspect TLS/SSL configuration and certificates |
 | `test_payload` | Inject a payload into a specific parameter |
 | `fuzz_parameter` | Batch-test multiple payloads against a parameter |
