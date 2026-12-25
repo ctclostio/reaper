@@ -135,14 +135,16 @@ def generate_report(state: ScanState, duration_seconds: float, output_dir: str) 
         ])
 
     # Discovered attack surface
-    lines.extend([
-        "## Attack Surface Summary",
-        "",
-        f"- **Endpoints discovered:** {len(state.endpoints)}",
-        f"- **Forms discovered:** {len(state.forms)}",
-        f"- **Technologies identified:** {', '.join(state.technologies) if state.technologies else 'None detected'}",
-        "",
-    ])
+    lines.extend(["## Attack Surface Summary", ""])
+    if state.endpoints or state.forms or state.technologies:
+        lines.extend([
+            f"- **Endpoints discovered:** {len(state.endpoints)}",
+            f"- **Forms discovered:** {len(state.forms)}",
+            f"- **Technologies identified:** {', '.join(state.technologies) if state.technologies else 'None detected'}",
+        ])
+    else:
+        lines.append("Not recorded for this scan.")
+    lines.append("")
 
     if state.endpoints:
         lines.extend(["### Endpoints", "", "| Method | URL | Status |", "|--------|-----|--------|"])
