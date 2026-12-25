@@ -78,8 +78,8 @@ TESTING METHODOLOGY:
 - Start with the highest-impact tests (injection, auth bypass)
 - Use fuzz_parameter for efficient batch testing
 - Use test_payload for targeted follow-up on interesting results
-- Watch for: error messages revealing internals, reflected input, status code changes, response time differences, data leakage
-- For blind injection: test time-based detection (compare response times with sleep payloads)
+- Watch for: error messages revealing internals, reflected input, status code changes, data leakage
+- The tools do not report response times, so never record a finding that rests on timing
 - Be budget-conscious — check requests_remaining and prioritize
 
 Record ALL confirmed findings before finishing.
