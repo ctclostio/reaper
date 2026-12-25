@@ -19,6 +19,7 @@ if "reaper" not in sys.modules:
 from reaper import agent  # noqa: E402
 from reaper.config import ScanConfig  # noqa: E402
 from reaper.models import ScanState  # noqa: E402
+from reaper.reporter import generate_report  # noqa: E402
 
 TARGET = "http://127.0.0.1:1"
 
@@ -80,3 +81,47 @@ def test_mcp_server_uses_the_running_interpreter(tmp_path, fake_cli):
     run_phase(tmp_path)
     server = json.loads((tmp_path / "work" / "mcp_config.json").read_text())["mcpServers"]["reaper"]
     assert server["command"] == sys.executable
+
+
+COUNT_ONE = "(phase_dir / 'state.json').write_text('{\"request_count\": 1}')\n"
+
+
+@pytest.mark.parametrize("code, reason", [
+    ("out({'result': 'Invalid API key', 'is_error': True}); sys.exit(1)", "exit code 1"),
+    (COUNT_ONE + "out({'result': '', 'is_error': True})", "reported an error"),
+    (COUNT_ONE + "print('not json')", "gave no result"),
+    (COUNT_ONE, "gave no result"),
+    (OK, "sent no requests"),
+])
+def test_failed_phase_is_not_reported_as_a_clean_scan(tmp_path, fake_cli, code, reason):
+    fake_cli(code)
+    state = run_phase(tmp_path)
+    (problem,) = state.problems
+    assert problem.startswith("recon phase: ") and reason in problem
+    report = Path(generate_report(state, 1, str(tmp_path / "reports"))).read_text(encoding="utf-8")
+    assert "This scan is incomplete" in report and problem in report
+
+
+def test_missing_cli_is_a_problem(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert "could not run the AI CLI" in run_phase(tmp_path).problems[0]
+
+
+@pytest.mark.parametrize("output", [
+    "out({'result': 'mapped', 'num_turns': 2, 'total_cost_usd': None})",
+    "out([{'type': 'system'}, {'type': 'result', 'result': 'mapped', 'num_turns': 2}])",
+])
+def test_successful_phase_has_no_problem(tmp_path, fake_cli, capsys, output):
+    fake_cli(COUNT_ONE + output)
+    state = run_phase(tmp_path)
+    assert (state.problems, state.request_count) == ([], 1)
+    assert "mapped" in capsys.readouterr().out
+    report = Path(generate_report(state, 1, str(tmp_path / "reports"))).read_text(encoding="utf-8")
+    assert "incomplete" not in report
+
+
+def test_phases_skipped_for_the_budget_are_reported(tmp_path, fake_cli, monkeypatch):
+    monkeypatch.setattr(agent.tempfile, "tempdir", str(tmp_path))
+    fake_cli("(phase_dir / 'state.json').write_text('{\"request_count\": 50}')\n" + OK)
+    state = agent.run_scan(ScanConfig(TARGET, max_requests=50))
+    assert [p.split()[0] for p in state.problems] == ["analysis", "exploitation", "reporting"]

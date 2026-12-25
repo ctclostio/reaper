@@ -59,6 +59,7 @@ class ScanState:
     cookies: list[dict[str, Any]] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     request_count: int = 0
+    problems: list[str] = field(default_factory=list)  # why the scan is incomplete, if it is
 
     def to_summary(self) -> dict:
         """Serialize state for passing between phases."""

@@ -32,6 +32,12 @@ def generate_report(state: ScanState, duration_seconds: float, output_dir: str) 
         "",
     ]
 
+    if state.problems:
+        lines.append("**This scan is incomplete.** Untested areas are not covered by the results below:")
+        lines.append("")
+        lines.extend(f"- {problem}" for problem in state.problems)
+        lines.append("")
+
     if not state.findings:
         lines.append("No exploitable vulnerabilities were confirmed during this assessment.")
         lines.append("This does not guarantee the application is secure — only that automated")
