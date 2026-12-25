@@ -120,3 +120,19 @@ def test_mcp_cors_says_what_was_not_tested(mcp, serve):
     assert len(call_mcp(mcp, "check_cors", url)["errors"]) == 3
     url = serve(lambda m, h: (200, [], b""))
     assert "errors" not in call_mcp(mcp, "check_cors", url)
+
+
+# ── Methods ──────────────────────────────────────────────────
+@pytest.mark.parametrize("ctype, body, enabled", [
+    ("text/html", b"<h1>Home</h1>", False),
+    ("message/http", b"TRACE / HTTP/1.1\r\n", True),
+    ("text/plain", b"TRACE / HTTP/1.1\r\n", True),
+])
+def test_trace_reported_only_when_the_request_is_echoed(mcp, serve, ctype, body, enabled):
+    url = serve(lambda m, h: (200, [("Content-Type", ctype)], body))
+    assert ("TRACE enabled" in call_mcp(mcp, "check_methods", url)["issues"]) is enabled
+
+
+def test_mcp_methods_say_what_was_not_tested(mcp):
+    methods = call_mcp(mcp, "check_methods", "http://out-of-scope.test/")
+    assert set(methods["errors"]) == {"OPTIONS", "PUT", "DELETE", "TRACE", "PATCH"}

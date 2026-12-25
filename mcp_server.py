@@ -78,6 +78,14 @@ def _parse_set_cookie(raw):
     return pair.split("=", 1)[0].strip(), attrs
 
 
+def _is_trace_echo(result):
+    """A real TRACE reply repeats the request; a 200 page for any method is not one."""
+    h = {k.lower(): v for k, v in result["headers"].items()}
+    return result["status_code"] == 200 and (
+        h.get("content-type", "").lower().startswith("message/http")
+        or result["body"].startswith("TRACE "))
+
+
 class _RedirectRecorder(urllib.request.HTTPRedirectHandler):
     """Notes where a redirect leads instead of following it.
 
@@ -342,14 +350,18 @@ async def _dispatch(name: str, args: dict):
 
     elif name == "check_methods":
         url = args["url"]
-        results = {}
+        results, errors, issues = {}, {}, []
         for m in ["OPTIONS","PUT","DELETE","TRACE","PATCH"]:
             r = await _make_request(m, url)
-            if "error" not in r:
-                results[m] = r["status_code"]
-        issues = []
-        if results.get("TRACE") == 200: issues.append("TRACE enabled")
-        return {"url": url, "methods": results, "issues": issues}
+            if "error" in r:
+                errors[m] = r["error"]
+                continue
+            results[m] = r["status_code"]
+            if m == "TRACE" and _is_trace_echo(r):
+                issues.append("TRACE enabled")
+        out = {"url": url, "methods": results, "issues": issues}
+        if errors: out["errors"] = errors  # these methods were not tested
+        return out
 
     elif name == "check_tls":
         url = args["url"]
