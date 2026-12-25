@@ -51,6 +51,15 @@ def parse_cli_output(stdout: str) -> dict:
     return output
 
 
+def parse_severity(value: str) -> Severity:
+    """Read a severity the agent wrote; an unknown one must not cost us the finding."""
+    try:
+        return Severity(value.strip().upper())
+    except ValueError:
+        print(f"  [Unknown severity {value!r}, using INFO]")
+        return Severity.INFO
+
+
 def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanState, work_dir: str) -> ScanState:
     """Run a phase by invoking the AI CLI with the Reaper MCP server."""
     print(f"\n{'='*60}")
@@ -148,28 +157,36 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
         problem = f"could not run the AI CLI ({type(e).__name__})"
         print(f"  [Error: {e}]")
 
-    # Read back state from MCP server
-    if state_path.exists():
-        updated = json.loads(state_path.read_text())
-        state.request_count = updated.get("request_count", state.request_count)
+    # Read back what the MCP server saved. It may have been stopped halfway through a write.
+    try:
+        state.request_count = json.loads(state_path.read_text())["request_count"]
+    except (OSError, ValueError, KeyError):
+        state.request_count = config.max_requests
+        state.problems.append(f"{phase} phase: request count lost, so the request budget is treated as used up")
 
-    # Read findings
     findings_path = Path(work_dir) / "findings.json"
+    findings_data = []
     if findings_path.exists():
-        findings_data = json.loads(findings_path.read_text())
-        # Only add new findings
-        existing_titles = {f.title for f in state.findings}
-        for f in findings_data:
-            if f["title"] not in existing_titles:
-                state.findings.append(Finding(
-                    title=f["title"],
-                    severity=Severity(f["severity"]),
-                    owasp_category=f["owasp_category"],
-                    url=f["url"],
-                    evidence=f["evidence"],
-                    reproduction_steps=f["reproduction_steps"],
-                    remediation=f["remediation"],
-                ))
+        try:
+            findings_data = json.loads(findings_path.read_text())
+        except ValueError:
+            # Move it aside, so that later phases can still record findings
+            broken_path = findings_path.replace(findings_path.with_name(f"findings.{phase}.broken.json"))
+            state.problems.append(f"{phase} phase: some findings could not be read; see {broken_path}")
+
+    # Only add new findings
+    existing_titles = {f.title for f in state.findings}
+    for f in findings_data:
+        if f["title"] not in existing_titles:
+            state.findings.append(Finding(
+                title=f["title"],
+                severity=parse_severity(f["severity"]),
+                owasp_category=f["owasp_category"],
+                url=f["url"],
+                evidence=f["evidence"],
+                reproduction_steps=f["reproduction_steps"],
+                remediation=f["remediation"],
+            ))
 
     if not problem and phase == "recon" and state.request_count == requests_before:
         # Typically the MCP server did not start, so the agent had no tools.

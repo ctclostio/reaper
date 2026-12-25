@@ -125,3 +125,30 @@ def test_phases_skipped_for_the_budget_are_reported(tmp_path, fake_cli, monkeypa
     fake_cli("(phase_dir / 'state.json').write_text('{\"request_count\": 50}')\n" + OK)
     state = agent.run_scan(ScanConfig(TARGET, max_requests=50))
     assert [p.split()[0] for p in state.problems] == ["analysis", "exploitation", "reporting"]
+
+
+def finding(**changes):
+    return {"title": "Verbose errors", "severity": "LOW", "owasp_category": "A05", "url": TARGET + "/a",
+            "evidence": "e", "reproduction_steps": "r", "remediation": "m", **changes}
+
+
+def record(*findings):
+    return COUNT_ONE + f"(phase_dir / 'findings.json').write_text({json.dumps(json.dumps(findings))})\n" + OK
+
+
+def test_half_written_files_do_not_end_the_scan(tmp_path, fake_cli):
+    fake_cli(record(finding()))
+    state = run_phase(tmp_path)
+    fake_cli("(phase_dir / 'state.json').write_text('')\n"
+             "(phase_dir / 'findings.json').write_text('[{\"title\": \"Verb')\n" + OK)
+    state = run_phase(tmp_path, "exploitation", state)
+    assert [f.title for f in state.findings] == ["Verbose errors"]
+    assert state.request_count == 50  # unknown, so nothing more may be sent
+    assert len(state.problems) == 2
+    assert not (tmp_path / "work" / "findings.json").exists()
+    assert "Verb" in (tmp_path / "work" / "findings.exploitation.broken.json").read_text()
+
+
+def test_odd_severity_keeps_the_finding(tmp_path, fake_cli):
+    fake_cli(record(finding(severity="high"), finding(title="Other", severity="moderate")))
+    assert [f.severity.value for f in run_phase(tmp_path).findings] == ["HIGH", "INFO"]
