@@ -28,6 +28,9 @@ def http_url(value: str) -> str:
     """argparse type: an absolute http(s) URL with a host."""
     try:
         parsed = urlparse(value)
+        if "@" in parsed.netloc:
+            # Such a URL can't be requested, and it would end up in the output, the prompts and the report
+            raise argparse.ArgumentTypeError("the URL must not contain a user name or password")
         valid = parsed.scheme in ("http", "https") and parsed.hostname
         parsed.port  # raises ValueError if it isn't a number
     except ValueError:

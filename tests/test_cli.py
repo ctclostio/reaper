@@ -39,6 +39,13 @@ def test_target_must_be_an_http_url(reaper, target):
     assert "http:// or https:// URL" in result.stderr
 
 
+def test_target_with_credentials_is_refused_without_repeating_them(reaper):
+    result = reaper("https://alice:hunter2@example.com/")
+    assert result.returncode == 2
+    assert "user name or password" in result.stderr
+    assert "hunter2" not in result.stderr + result.stdout
+
+
 def test_valid_target_reaches_the_prompt(reaper):
     result = reaper(TARGET)
     assert result.returncode == 0
