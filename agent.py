@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
 import sys
 import time
@@ -26,6 +27,9 @@ PHASE_TOOLS = {
     "exploitation": ["http_request", "crawl_page", "check_headers", "check_cookies", "check_tls", "check_cors", "check_methods", "test_payload", "fuzz_parameter", "load_payloads", "record_finding"],
     "reporting": ["record_finding"],
 }
+
+
+PHASE_TIMEOUT = 600  # seconds
 
 
 def build_phase_input(phase: str, state: ScanState) -> str:
@@ -58,6 +62,45 @@ def parse_severity(value: str) -> Severity:
     except ValueError:
         print(f"  [Unknown severity {value!r}, using INFO]")
         return Severity.INFO
+
+
+def stop_cli(proc: subprocess.Popen) -> None:
+    """Stop the AI CLI and the MCP server it started, which would go on sending requests."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+        proc.kill()
+    else:
+        # The CLI leads its own process group; let it stop its server first
+        for sig, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, None)):
+            try:
+                os.killpg(proc.pid, sig)
+            except OSError:  # nothing left to stop
+                break
+            try:
+                proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                pass
+    proc.wait()
+
+
+def run_cli(cmd: list[str], cwd: str, timeout: float) -> subprocess.CompletedProcess:
+    """Run the AI CLI. On a timeout or Ctrl-C, leave none of its processes behind."""
+    with subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+        cwd=cwd,
+        start_new_session=os.name != "nt",
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except BaseException:
+            stop_cli(proc)
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
 def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanState, work_dir: str) -> ScanState:
@@ -118,15 +161,8 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
     requests_before = state.request_count
     problem = ""
     try:
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=600,  # 10 minute timeout per phase
-            encoding="utf-8",
-            errors="replace",
-            cwd=work_dir,  # keep the current folder's CLAUDE.md out of the agent's context
-        )
+        # Run in the working directory to keep the current folder's CLAUDE.md out of the agent's context
+        result = run_cli(cmd, cwd=work_dir, timeout=PHASE_TIMEOUT)
 
         if result.returncode != 0:
             problem = f"the AI CLI failed with exit code {result.returncode}"
@@ -151,8 +187,8 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
             print(f"  {result.stdout[:500]}")
 
     except subprocess.TimeoutExpired:
-        problem = "timed out after 600s"
-        print(f"  [Phase timed out after 600s]")
+        problem = f"timed out after {PHASE_TIMEOUT}s"
+        print(f"  [Phase timed out after {PHASE_TIMEOUT}s]")
     except Exception as e:
         problem = f"could not run the AI CLI ({type(e).__name__})"
         print(f"  [Error: {e}]")

@@ -2,7 +2,11 @@
 
 import importlib.util
 import json
+import os
+import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -162,3 +166,34 @@ def test_findings_are_told_apart_by_title_and_url(tmp_path, fake_cli):
     for _ in range(2):  # the file keeps the findings of earlier phases
         state = run_phase(tmp_path, "exploitation", state)
     assert [f.url for f in state.findings] == [TARGET + "/a", TARGET + "/b"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX process groups")
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_stopped_phase_leaves_no_server_behind(tmp_path, fake_cli, monkeypatch, interrupt):
+    # The stand-in server ignores SIGTERM and, like one in the middle of a batch, never reads stdin
+    fake_cli("import subprocess\n"
+             "server = subprocess.Popen([sys.executable, '-c', 'import signal, time;"
+             " signal.signal(signal.SIGTERM, signal.SIG_IGN); print(1, flush=True); time.sleep(60)'],"
+             " stdout=subprocess.PIPE)\n"
+             "server.stdout.readline()\n"
+             "(phase_dir / 'pid').write_text(str(server.pid))\n"
+             "time.sleep(60)")
+    monkeypatch.setattr(agent, "PHASE_TIMEOUT", 1.5)
+    if interrupt:
+        signal.signal(signal.SIGALRM, signal.default_int_handler)
+        signal.setitimer(signal.ITIMER_REAL, 1)
+        with pytest.raises(KeyboardInterrupt):
+            run_phase(tmp_path)
+    else:
+        assert "timed out" in run_phase(tmp_path).problems[0]
+    pid = (tmp_path / "work" / "pid").read_text()
+    deadline = time.time() + 5
+    while running(pid) and time.time() < deadline:
+        time.sleep(0.05)
+    assert not running(pid)
+
+
+def running(pid):
+    ps = subprocess.run(["/bin/ps", "-o", "stat=", "-p", pid], capture_output=True, text=True)
+    return ps.stdout.strip() != "" and not ps.stdout.startswith("Z")
