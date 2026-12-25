@@ -123,7 +123,7 @@ def main():
 
     # Without a single request a report would wrongly read as a clean result
     if not state.request_count and not state.findings:
-        print("\n[!] No requests were made, so the target was not tested. No report written.")
+        print("\n[!] Scan failed: no requests were made, so the target was not tested. No report written.")
         print("    Check the errors above, that you are logged in to the AI CLI, and --scope.")
         sys.exit(1)
 
@@ -133,7 +133,10 @@ def main():
     print(f"[+] Report saved to: {report_path}")
 
     # Summary
-    print(f"\n[+] Scan complete!")
+    if state.problems:
+        print("\n[!] Scan incomplete: the report covers only part of the target. See the reasons above.")
+    else:
+        print("\n[+] Scan complete!")
     print(f"    Findings: {len(state.findings)}")
     print(f"    Requests: {state.request_count}")
     print(f"    Duration: {duration:.0f}s")
@@ -142,6 +145,9 @@ def main():
         print("\n    Findings Summary:")
         for f in state.findings:
             print(f"    [{f.severity.value}] {f.title}")
+
+    if state.problems:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

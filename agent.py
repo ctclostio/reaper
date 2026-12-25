@@ -257,7 +257,8 @@ def run_scan(config: ScanConfig) -> ScanState:
     ]
 
     for phase_name, prompt in phases:
-        if state.request_count >= config.max_requests:
+        # The reporting phase sends no requests, so it needs no budget
+        if state.request_count >= config.max_requests and phase_name != "reporting":
             print(f"\n  Skipping {phase_name} - request limit reached")
             state.problems.append(f"{phase_name} phase: skipped, request limit reached")
             continue

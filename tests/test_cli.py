@@ -102,15 +102,21 @@ def test_scan_that_never_tested_the_target_fails(reaper, tmp_path):
     assert list(output.iterdir()) == []
 
 
-def test_scan_with_requests_writes_a_report(reaper, tmp_path):
+@pytest.mark.parametrize("answer, code, last_line", [
+    ('{"result": "done"}', 0, "Scan complete!"),
+    ('{"result": "", "is_error": true}', 1, "Scan incomplete"),
+])
+def test_exit_code_says_whether_every_phase_ran(reaper, tmp_path, answer, code, last_line):
     # Stand in for the MCP server, which counts its requests in state.json
     (tmp_path / "bin" / "claude").write_text(
         "#!/bin/sh\n"
         'while [ $# -gt 0 ]; do [ "$1" = --mcp-config ] && dir=$(dirname "$2"); shift; done\n'
         """echo '{"request_count": 3}' > "$dir/state.json"\n"""
-        "echo '{}'\n"
+        f"echo '{answer}'\n"
     )
     output = tmp_path / "reports"
     result = reaper(TARGET, "--output", str(output), stdin="y\n")
-    assert result.returncode == 0, result.stderr
-    assert len(list(output.glob("*.md"))) == 1
+    assert result.returncode == code, result.stderr
+    assert last_line in result.stdout
+    (report,) = output.glob("*.md")
+    assert ("This scan is incomplete" in report.read_text(encoding="utf-8")) is (code == 1)

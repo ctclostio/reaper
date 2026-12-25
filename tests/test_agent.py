@@ -128,7 +128,16 @@ def test_phases_skipped_for_the_budget_are_reported(tmp_path, fake_cli, monkeypa
     monkeypatch.setattr(agent.tempfile, "tempdir", str(tmp_path))
     fake_cli("(phase_dir / 'state.json').write_text('{\"request_count\": 50}')\n" + OK)
     state = agent.run_scan(ScanConfig(TARGET, max_requests=50))
-    assert [p.split()[0] for p in state.problems] == ["analysis", "exploitation", "reporting"]
+    assert [p.split()[0] for p in state.problems] == ["analysis", "exploitation"]
+
+
+def test_a_budget_used_up_by_the_last_testing_phase_is_no_problem(tmp_path, fake_cli, monkeypatch):
+    monkeypatch.setattr(agent.tempfile, "tempdir", str(tmp_path))
+    calls = fake_cli("state = json.loads((phase_dir / 'state.json').read_text())\n"
+                     "state['request_count'] = min(state['request_count'] + 20, 50)\n"
+                     "(phase_dir / 'state.json').write_text(json.dumps(state))\n" + OK)
+    state = agent.run_scan(ScanConfig(TARGET, max_requests=50))
+    assert (state.request_count, state.problems, len(calls())) == (50, [], 4)
 
 
 def finding(**changes):
