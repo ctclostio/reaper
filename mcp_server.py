@@ -78,6 +78,36 @@ def _parse_set_cookie(raw):
     return pair.split("=", 1)[0].strip(), attrs
 
 
+def _framing_restricted(csp):
+    """True if a CSP frame-ancestors directive limits who may frame the page.
+
+    Browsers then ignore X-Frame-Options, so its absence is no issue.
+    """
+    for policy in csp.split(","):
+        for directive in policy.split(";"):
+            words = directive.lower().split()
+            if words and words[0] == "frame-ancestors":
+                if not {"*", "http:", "https:"} & set(words[1:]):
+                    return True
+                break  # only the first one in a policy counts
+    return False
+
+
+def _ineffective(header, value):
+    """Why browsers ignore this security header although it is there, or None."""
+    value = value.lower()
+    if header == "strict-transport-security":
+        if any(d.replace('"', "").replace(" ", "") == "max-age=0" for d in value.split(";")):
+            return "HSTS switched off by max-age=0"
+    elif header == "x-frame-options":
+        if not {v.strip() for v in value.split(",")} & {"deny", "sameorigin"}:
+            return "X-Frame-Options value is not DENY or SAMEORIGIN, browsers ignore it"
+    elif header == "x-content-type-options":
+        if value.split(",")[0].strip() != "nosniff":
+            return "X-Content-Type-Options value is not nosniff, browsers ignore it"
+    return None
+
+
 def _is_trace_echo(result):
     """A real TRACE reply repeats the request; a 200 page for any method is not one."""
     h = {k.lower(): v for k, v in result["headers"].items()}
@@ -309,7 +339,13 @@ async def _dispatch(name: str, args: dict):
         h = {k.lower(): v for k, v in result["headers"].items()}
         issues = []
         for hdr, msg in {"strict-transport-security":"HSTS not set","content-security-policy":"CSP not set","x-frame-options":"X-Frame-Options not set","x-content-type-options":"X-Content-Type-Options not set"}.items():
-            if hdr not in h:
+            if hdr == "strict-transport-security" and not result["url"].lower().startswith("https:"):
+                continue  # browsers ignore HSTS over plain HTTP; check_tls reports that
+            if hdr == "x-frame-options" and _framing_restricted(h.get("content-security-policy", "")):
+                continue
+            if hdr in h:
+                msg = _ineffective(hdr, h[hdr])
+            if msg:
                 issues.append({"header": hdr, "issue": msg})
         for hdr in ["server","x-powered-by"]:
             if hdr in h:

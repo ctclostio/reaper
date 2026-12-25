@@ -136,3 +136,41 @@ def test_trace_reported_only_when_the_request_is_echoed(mcp, serve, ctype, body,
 def test_mcp_methods_say_what_was_not_tested(mcp):
     methods = call_mcp(mcp, "check_methods", "http://out-of-scope.test/")
     assert set(methods["errors"]) == {"OPTIONS", "PUT", "DELETE", "TRACE", "PATCH"}
+
+
+# ── Security headers ─────────────────────────────────────────
+GOOD_HEADERS = {
+    "strict-transport-security": "max-age=31536000; includeSubDomains",
+    "content-security-policy": "default-src 'self'",
+    "x-frame-options": "SAMEORIGIN",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "permissions-policy": "camera=()",
+}
+
+
+@pytest.mark.parametrize("url, change, flagged", [
+    ("https://app.test/", {}, []),
+    ("https://app.test/", {"strict-transport-security": None}, ["strict-transport-security"]),
+    ("https://app.test/", {"strict-transport-security": "max-age=0"}, ["strict-transport-security"]),
+    # HSTS means nothing over plain HTTP
+    ("http://app.test/", {"strict-transport-security": None}, []),
+    ("https://app.test/", {"x-frame-options": None}, ["x-frame-options"]),
+    ("https://app.test/", {"x-frame-options": "ALLOW-FROM https://a.test"}, ["x-frame-options"]),
+    # frame-ancestors replaces X-Frame-Options, unless it lets everyone in
+    ("https://app.test/", {"x-frame-options": None,
+                           "content-security-policy": "default-src 'self'; frame-ancestors 'none'"}, []),
+    ("https://app.test/", {"x-frame-options": None,
+                           "content-security-policy": "default-src 'self', frame-ancestors 'self'"}, []),
+    ("https://app.test/", {"x-frame-options": None,
+                           "content-security-policy": "frame-ancestors *"}, ["x-frame-options"]),
+    ("https://app.test/", {"x-content-type-options": "sniff"}, ["x-content-type-options"]),
+])
+def test_security_headers(mcp, monkeypatch, url, change, flagged):
+    headers = {k: v for k, v in {**GOOD_HEADERS, **change}.items() if v is not None}
+
+    async def fake_request(method, url, **kwargs):
+        return {"url": url, "status_code": 200, "headers": headers, "body": ""}
+
+    monkeypatch.setattr(mcp, "_make_request", fake_request)
+    assert [i["header"] for i in call_mcp(mcp, "check_headers", url)["issues"]] == flagged
