@@ -61,3 +61,11 @@ def test_unusable_scope_is_rejected(reaper, scope):
 def test_every_scope_prefix_is_kept(reaper, options):
     result = reaper(TARGET, *options)
     assert f"Scope: ['{TARGET}/a', '{TARGET}/b']" in result.stdout
+
+
+@pytest.mark.parametrize("option", ["--max-requests", "--timeout"])
+@pytest.mark.parametrize("value", ["0", "-5", "ten"])
+def test_limits_must_be_positive_numbers(reaper, option, value):
+    result = reaper(TARGET, option, value)
+    assert result.returncode == 2
+    assert option in result.stderr

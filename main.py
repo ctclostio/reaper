@@ -42,14 +42,22 @@ def scope_prefixes(value: str) -> list[str]:
     return [http_url(prefix.strip()) for prefix in value.split(",")]
 
 
+def positive_int(value: str) -> int:
+    """argparse type: a whole number of at least 1."""
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"{value} is not at least 1")
+    return number
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Reaper - AI-powered black-box pentesting tool",
     )
     parser.add_argument("target", type=http_url, help="Target URL to test (e.g. https://example.com)")
     parser.add_argument("--scope", nargs="+", type=scope_prefixes, action="extend", help="Allowed URL prefixes (default: target domain)")
-    parser.add_argument("--max-requests", type=int, default=500, help="Maximum HTTP requests (default: 500)")
-    parser.add_argument("--timeout", type=int, default=10, help="Request timeout in seconds (default: 10)")
+    parser.add_argument("--max-requests", type=positive_int, default=500, help="Maximum HTTP requests (default: 500)")
+    parser.add_argument("--timeout", type=positive_int, default=10, help="Request timeout in seconds (default: 10)")
     parser.add_argument("--output", default="./reports", help="Output directory for reports (default: ./reports)")
     parser.add_argument("--model", default="claude-sonnet-4-6", help="AI model to use")
 
