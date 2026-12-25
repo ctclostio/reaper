@@ -37,12 +37,17 @@ def http_url(value: str) -> str:
     return value
 
 
+def scope_prefixes(value: str) -> list[str]:
+    """argparse type: one URL prefix, or several separated by commas."""
+    return [http_url(prefix.strip()) for prefix in value.split(",")]
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Reaper - AI-powered black-box pentesting tool",
     )
     parser.add_argument("target", type=http_url, help="Target URL to test (e.g. https://example.com)")
-    parser.add_argument("--scope", nargs="*", help="Allowed URL prefixes (default: target domain)")
+    parser.add_argument("--scope", nargs="+", type=scope_prefixes, action="extend", help="Allowed URL prefixes (default: target domain)")
     parser.add_argument("--max-requests", type=int, default=500, help="Maximum HTTP requests (default: 500)")
     parser.add_argument("--timeout", type=int, default=10, help="Request timeout in seconds (default: 10)")
     parser.add_argument("--output", default="./reports", help="Output directory for reports (default: ./reports)")
@@ -55,7 +60,7 @@ def main():
     # Build config
     config = ScanConfig(
         target_url=args.target,
-        allowed_scope=args.scope or [],
+        allowed_scope=[prefix for group in args.scope or [] for prefix in group],
         max_requests=args.max_requests,
         request_timeout=args.timeout,
         output_dir=args.output,

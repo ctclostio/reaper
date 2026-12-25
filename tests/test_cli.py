@@ -44,3 +44,20 @@ def test_valid_target_reaches_the_prompt(reaper):
     assert result.returncode == 0
     assert f"Scope: ['{TARGET}']" in result.stdout
     assert "Scan cancelled." in result.stdout
+
+
+@pytest.mark.parametrize("scope", [[], [""], ["http"], ["http://"], [f"{TARGET}/items,1"]])
+def test_unusable_scope_is_rejected(reaper, scope):
+    result = reaper(TARGET, "--scope", *scope)
+    assert result.returncode == 2
+    assert "--scope" in result.stderr
+
+
+@pytest.mark.parametrize("options", [
+    ["--scope", f"{TARGET}/a", f"{TARGET}/b"],
+    ["--scope", f"{TARGET}/a", "--scope", f"{TARGET}/b"],
+    ["--scope", f"{TARGET}/a,{TARGET}/b"],
+])
+def test_every_scope_prefix_is_kept(reaper, options):
+    result = reaper(TARGET, *options)
+    assert f"Scope: ['{TARGET}/a', '{TARGET}/b']" in result.stdout
