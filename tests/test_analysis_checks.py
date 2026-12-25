@@ -103,3 +103,20 @@ def test_cookies_set_on_a_redirect_are_reported(mcp, serve):
 def test_repeated_headers_are_joined_not_dropped(mcp, serve):
     url = serve(lambda m, h: (200, [("X-Tag", "one"), ("X-Tag", "two")], b""))
     assert asyncio.run(mcp._make_request("GET", url))["headers"]["X-Tag"] == "one, two"
+
+
+# ── CORS ─────────────────────────────────────────────────────
+def test_mcp_cors_found_whatever_the_header_case(mcp, serve):
+    url = serve(lambda m, h: (200, [("Access-Control-Allow-Origin", h["Origin"])], b""))
+    tests = call_mcp(mcp, "check_cors", url)["cors_tests"]
+    assert [t["issue"] for t in tests] == [f"Reflected: {t['origin']}" for t in tests]
+    assert len(tests) == 3
+
+
+def test_mcp_cors_says_what_was_not_tested(mcp, serve):
+    cors = call_mcp(mcp, "check_cors", "http://out-of-scope.test/")
+    assert [e["error"] for e in cors["errors"]] == ["URL out of scope: http://out-of-scope.test/"] * 3
+    url = serve(lambda m, h: (302, [("Location", "http://out-of-scope.test/")], b""))
+    assert len(call_mcp(mcp, "check_cors", url)["errors"]) == 3
+    url = serve(lambda m, h: (200, [], b""))
+    assert "errors" not in call_mcp(mcp, "check_cors", url)

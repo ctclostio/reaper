@@ -324,15 +324,21 @@ async def _dispatch(name: str, args: dict):
 
     elif name == "check_cors":
         url = args["url"]
-        results = []
+        results, errors = [], []
         for origin in ["https://evil.com", "null", f"https://evil.{urlparse(url).hostname}"]:
             resp = await _make_request("GET", url, headers={"Origin": origin})
-            if "error" not in resp:
-                acao = resp["headers"].get("access-control-allow-origin","")
-                if acao:
-                    issue = "Wildcard" if acao == "*" else f"Reflected: {origin}" if acao == origin else None
-                    results.append({"origin": origin, "acao": acao, "issue": issue})
-        return {"url": url, "cors_tests": results}
+            if "error" in resp or "redirect_not_followed" in resp:
+                errors.append({"origin": origin, "error": resp.get("error") or resp["redirect_not_followed"]})
+            if "error" in resp:
+                continue
+            h = {k.lower(): v for k, v in resp["headers"].items()}
+            acao = h.get("access-control-allow-origin","")
+            if acao:
+                issue = "Wildcard" if acao == "*" else f"Reflected: {origin}" if acao == origin else None
+                results.append({"origin": origin, "acao": acao, "issue": issue})
+        out = {"url": url, "cors_tests": results}
+        if errors: out["errors"] = errors  # these origins were not (fully) tested
+        return out
 
     elif name == "check_methods":
         url = args["url"]
