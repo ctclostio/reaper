@@ -111,7 +111,7 @@ def test_exit_code_says_whether_every_phase_ran(reaper, tmp_path, answer, code, 
     (tmp_path / "bin" / "claude").write_text(
         "#!/bin/sh\n"
         'while [ $# -gt 0 ]; do [ "$1" = --mcp-config ] && dir=$(dirname "$2"); shift; done\n'
-        """echo '{"request_count": 3}' > "$dir/state.json"\n"""
+        """echo '{"request_count": 3, "target_answered": true}' > "$dir/state.json"\n"""
         f"echo '{answer}'\n"
     )
     output = tmp_path / "reports"
@@ -120,3 +120,18 @@ def test_exit_code_says_whether_every_phase_ran(reaper, tmp_path, answer, code, 
     assert last_line in result.stdout
     (report,) = output.glob("*.md")
     assert ("This scan is incomplete" in report.read_text(encoding="utf-8")) is (code == 1)
+
+
+def test_target_that_never_answers_is_not_reported_as_clean(reaper, tmp_path):
+    (tmp_path / "bin" / "claude").write_text(
+        "#!/bin/sh\n"
+        'while [ $# -gt 0 ]; do [ "$1" = --mcp-config ] && dir=$(dirname "$2"); shift; done\n'
+        """echo '{"request_count": 3, "target_answered": false}' > "$dir/state.json"\n"""
+        """echo '{"result": "done"}'\n"""
+    )
+    output = tmp_path / "reports"
+    result = reaper(TARGET, "--output", str(output), stdin="y\n")
+    assert result.returncode == 1, result.stderr
+    assert "SCAN INCOMPLETE" in result.stdout
+    assert "answered none of the requests, so the target was not tested" in result.stdout
+    assert list(output.iterdir()) == []

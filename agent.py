@@ -131,7 +131,7 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
 
     # Save current state for the MCP server to read
     state_path = Path(work_dir) / "state.json"
-    state_data = {"request_count": state.request_count}
+    state_data = {"request_count": state.request_count, "target_answered": False}  # the server sets the latter
     state_path.write_text(json.dumps(state_data))
 
     # Build allowed tools list
@@ -201,9 +201,12 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
 
     # Read back what the MCP server saved. It may have been stopped halfway through a write.
     try:
-        state.request_count = json.loads(state_path.read_text())["request_count"]
+        saved = json.loads(state_path.read_text())
+        state.request_count = saved["request_count"]
+        answered = bool(saved.get("target_answered"))
     except (OSError, ValueError, KeyError):
         state.request_count = config.max_requests
+        answered = True  # unknown; the lost count is a problem of its own
         state.problems.append(f"{phase} phase: request count lost, so the request budget is treated as used up")
 
     findings_path = Path(work_dir) / "findings.json"
@@ -230,6 +233,9 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
                 remediation=f["remediation"],
             ))
 
+    state.target_answered = state.target_answered or answered
+    if not problem and not answered and state.request_count > requests_before:
+        problem = "the target answered none of the requests; check that it is up and that it does not redirect out of the scope"
     if not problem and phase == "recon" and state.request_count == requests_before:
         # Typically the MCP server did not start, so the agent had no tools.
         problem = "the agent sent no requests to the target; check that the MCP server starts"

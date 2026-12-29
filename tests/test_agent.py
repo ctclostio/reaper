@@ -87,7 +87,8 @@ def test_mcp_server_uses_the_running_interpreter(tmp_path, fake_cli):
     assert server["command"] == sys.executable
 
 
-COUNT_ONE = "(phase_dir / 'state.json').write_text('{\"request_count\": 1}')\n"
+COUNT_ONE = "(phase_dir / 'state.json').write_text('{\"request_count\": 1, \"target_answered\": true}')\n"
+NO_ANSWER = COUNT_ONE.replace("true", "false")
 
 
 @pytest.mark.parametrize("code, reason", [
@@ -96,6 +97,7 @@ COUNT_ONE = "(phase_dir / 'state.json').write_text('{\"request_count\": 1}')\n"
     (COUNT_ONE + "print('not json')", "gave no result"),
     (COUNT_ONE, "gave no result"),
     (OK, "sent no requests"),
+    (NO_ANSWER + OK, "answered none"),
 ])
 def test_failed_phase_is_not_reported_as_a_clean_scan(tmp_path, fake_cli, code, reason):
     fake_cli(code)
@@ -130,9 +132,20 @@ def test_successful_phase_has_no_problem(tmp_path, fake_cli, capsys, output):
     assert "incomplete" not in report
 
 
+def test_target_that_stops_answering_is_a_problem(tmp_path, fake_cli):
+    fake_cli(COUNT_ONE + OK)
+    state = run_phase(tmp_path)
+    fake_cli("(phase_dir / 'state.json').write_text("
+             "(phase_dir / 'state.json').read_text().replace('1', '2'))\n" + OK)
+    state = run_phase(tmp_path, "exploitation", state)
+    (problem,) = state.problems
+    assert problem.startswith("exploitation phase: the target answered none")
+    assert state.target_answered
+
+
 def test_phases_skipped_for_the_budget_are_reported(tmp_path, fake_cli, monkeypatch):
     monkeypatch.setattr(agent.tempfile, "tempdir", str(tmp_path))
-    fake_cli("(phase_dir / 'state.json').write_text('{\"request_count\": 50}')\n" + OK)
+    fake_cli("(phase_dir / 'state.json').write_text('{\"request_count\": 50, \"target_answered\": true}')\n" + OK)
     state = agent.run_scan(ScanConfig(TARGET, max_requests=50))
     assert [p.split()[0] for p in state.problems] == ["analysis", "exploitation"]
 
@@ -140,6 +153,7 @@ def test_phases_skipped_for_the_budget_are_reported(tmp_path, fake_cli, monkeypa
 def test_a_budget_used_up_by_the_last_testing_phase_is_no_problem(tmp_path, fake_cli, monkeypatch):
     monkeypatch.setattr(agent.tempfile, "tempdir", str(tmp_path))
     calls = fake_cli("state = json.loads((phase_dir / 'state.json').read_text())\n"
+                     "state['target_answered'] = True\n"
                      "state['request_count'] = min(state['request_count'] + 20, 50)\n"
                      "(phase_dir / 'state.json').write_text(json.dumps(state))\n" + OK)
     state = agent.run_scan(ScanConfig(TARGET, max_requests=50))

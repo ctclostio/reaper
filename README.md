@@ -104,7 +104,7 @@ Reports are saved as markdown with:
 - Attack surface summary (only if the scan recorded one)
 - Methodology section
 
-If a phase fails, times out, is skipped because the request budget is used up, or is interrupted with Ctrl-C, the report says at the top which part of the scan is missing. The exit code is 0 only when every phase ran, 1 when part of the scan is missing (or no request was sent at all, in which case no report is written), and 2 for wrong options.
+If a phase fails, times out, gets no answer from the target, is skipped because the request budget is used up, or is interrupted with Ctrl-C, the report says at the top which part of the scan is missing. The exit code is 0 only when every phase ran, 1 when part of the scan is missing (or the target never answered, in which case no report is written), and 2 for wrong options.
 
 ## Disclaimer
 

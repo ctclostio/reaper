@@ -121,10 +121,11 @@ def main():
     state = run_scan(config)
     duration = time.time() - start_time
 
-    # Without a single request a report would wrongly read as a clean result
-    if not state.request_count and not state.findings:
-        print("\n[!] Scan failed: no requests were made, so the target was not tested. No report written.")
-        print("    Check the errors above, that you are logged in to the AI CLI, and --scope.")
+    # Without a single answer a report would wrongly read as a clean result
+    if not state.target_answered and not state.findings:
+        reason = "the target answered none of the requests" if state.request_count else "no requests were made"
+        print(f"\n[!] Scan failed: {reason}, so the target was not tested. No report written.")
+        print("    Check the errors above, that you are logged in to the AI CLI, that the target is up, and --scope.")
         sys.exit(1)
 
     # Generate report
