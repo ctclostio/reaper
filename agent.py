@@ -236,7 +236,7 @@ def run_phase(phase: str, system_prompt: str, config: ScanConfig, state: ScanSta
     state.target_answered = state.target_answered or answered
     if not problem and not answered and state.request_count > requests_before:
         problem = "the target answered none of the requests; check that it is up and that it does not redirect out of the scope"
-    if not problem and phase == "recon" and state.request_count == requests_before:
+    if not problem and phase in ("recon", "exploitation") and state.request_count == requests_before:
         # Typically the MCP server did not start, so the agent had no tools.
         problem = "the agent sent no requests to the target; check that the MCP server starts"
     if problem:

@@ -111,7 +111,7 @@ def test_exit_code_says_whether_every_phase_ran(reaper, tmp_path, answer, code, 
     (tmp_path / "bin" / "claude").write_text(
         "#!/bin/sh\n"
         'while [ $# -gt 0 ]; do [ "$1" = --mcp-config ] && dir=$(dirname "$2"); shift; done\n'
-        """echo '{"request_count": 3, "target_answered": true}' > "$dir/state.json"\n"""
+        """echo >> "$dir/phases"; echo '{"request_count": '$(wc -l < "$dir/phases")', "target_answered": true}' > "$dir/state.json"\n"""
         f"echo '{answer}'\n"
     )
     output = tmp_path / "reports"

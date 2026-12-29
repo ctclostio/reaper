@@ -143,6 +143,14 @@ def test_target_that_stops_answering_is_a_problem(tmp_path, fake_cli):
     assert state.target_answered
 
 
+@pytest.mark.parametrize("phase, tests_the_target", [
+    ("recon", True), ("analysis", False), ("exploitation", True), ("reporting", False)])
+def test_phase_that_should_test_the_target_but_sent_nothing(tmp_path, fake_cli, phase, tests_the_target):
+    fake_cli(OK)
+    problems = run_phase(tmp_path, phase, ScanState(TARGET, request_count=5)).problems
+    assert ["sent no requests" in p for p in problems] == [True] * tests_the_target
+
+
 def test_phases_skipped_for_the_budget_are_reported(tmp_path, fake_cli, monkeypatch):
     monkeypatch.setattr(agent.tempfile, "tempdir", str(tmp_path))
     fake_cli("(phase_dir / 'state.json').write_text('{\"request_count\": 50, \"target_answered\": true}')\n" + OK)
