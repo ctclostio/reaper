@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import importlib.util
+import json
 import socket
 import sys
 import threading
@@ -331,3 +332,23 @@ def test_checks_say_when_they_judged_only_a_redirect(monkeypatch, tool):
     with serve(lambda h: reply(h, 301, Location="https://other.invalid/")) as (base, _):
         srv = load_server(monkeypatch, base)
         assert "out of scope" in call(srv, tool, url=f"{base}/")["redirect_not_followed"]
+
+
+@pytest.mark.parametrize("respond, answered", [
+    (reply, True),
+    (lambda h: reply(h, 404), True),
+    (lambda h: reply(h, 500), True),
+    (lambda h: reply(h, 503), False),
+    (lambda h: reply(h, 302, Location="http://127.0.0.1:1/"), False),  # out of scope
+    (lambda h: h.connection.close(), False),
+    (lambda h: time.sleep(1.5), False),
+], ids=["200", "404", "500", "503", "redirect", "hangs up", "silent"])
+def test_state_says_whether_the_target_answered(monkeypatch, tmp_path, respond, answered):
+    state = tmp_path / "state.json"
+    state.write_text('{"request_count": 0, "target_answered": false}')
+    with serve(respond) as (base, seen):
+        srv = load_server(monkeypatch, base, timeout=1)
+        srv.STATE_FILE = str(state)
+        call(srv, "http_request", method="GET", url=f"{base}/")
+    assert len(seen) == 1
+    assert json.loads(state.read_text()) == {"request_count": 1, "target_answered": answered}

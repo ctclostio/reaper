@@ -31,6 +31,7 @@ REQUEST_TIMEOUT = int(os.environ.get("REAPER_TIMEOUT", "10"))
 MAX_BODY = 5000  # characters of a body handed to the agent
 MAX_READ = 1024 * 1024  # bytes of a body read from the target
 MAX_REDIRECTS = 10
+GATEWAY_ERRORS = (502, 503, 504)  # sent for a site that is down, by whatever stands in front of it
 
 # State file for cross-process state sharing
 STATE_FILE = os.environ.get("REAPER_STATE_FILE", "")
@@ -53,12 +54,12 @@ def _write_json(path, data):
     os.replace(tmp, path)
 
 
-def save_state():
+def save_state(**extra):
     if STATE_FILE:
         existing = {}
         if Path(STATE_FILE).exists():
             existing = json.loads(Path(STATE_FILE).read_text())
-        existing["request_count"] = request_count
+        existing.update(extra, request_count=request_count)
         _write_json(STATE_FILE, existing)
 
 
@@ -308,6 +309,8 @@ async def _make_request(method, url, *, headers=None, body=None, content_type=No
                 result["redirect_not_followed"] = refused
                 break
             hops += 1
+        if "redirect_not_followed" not in result and result["status_code"] not in GATEWAY_ERRORS:
+            save_state(target_answered=True)  # tells agent.py that there was something to test
         result["request_number"] = request_count
         result["requests_remaining"] = MAX_REQUESTS - request_count
         return result
