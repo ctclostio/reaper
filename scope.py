@@ -51,6 +51,20 @@ def requested_urls(url: str, headers: dict) -> list[str]:
     return sites + [join_url(site, path) if site and path else "" for site in sites for path in paths]
 
 
+def malformed_headers(headers: dict, body: str | None) -> str | None:
+    """Why the headers could make a server read something else than one request, or None."""
+    for name, value in headers.items():
+        name, value = str(name), str(value)
+        if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name):
+            return f"Not a header name: {name!r}"
+        if re.search(r"[\r\n\x00]", value):
+            return f"Line break in header {name}"
+        key = name.lower().replace("_", "-")
+        if key == "transfer-encoding" or (key == "content-length" and value.strip() != str(len((body or "").encode(errors="replace")))):
+            return f"Header {name} does not match the body"
+    return None
+
+
 def _with_host(url: str, host: str) -> str:
     """url with another host. The port stays: it is the one the request connects to."""
     match = re.fullmatch(r"([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?", host)

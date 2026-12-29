@@ -240,7 +240,7 @@ def test_redirect_out_of_path_scope_is_not_followed(sites, fetch):
 # Header values only: every request in these tests goes to 127.0.0.1.
 @pytest.mark.parametrize("name,value", [
     ("Host", "other.test"),
-    ("hOST ", "other.test"),
+    ("hOST", "other.test"),
     ("Host", "other.test:{port}"),
     ("Host", "127.0.0.1:1"),
     ("Host", "127.0.0.1:{port}, other.test"),
@@ -274,6 +274,24 @@ def test_other_headers_are_sent(sites, fetch, headers):
     result = fetch(target.url + "/page", f"{target.url},http://named.test:{port}", headers)
     assert result["status_code"] == 200
     assert target.seen == ["/page"]
+
+
+@pytest.mark.parametrize("headers", [
+    {"Host ": "127.0.0.1"},
+    {"X-Test\n": "a"},
+    {"X-Test": "a\r\n b"},
+    {"Content-Length": "5"},
+    {"Transfer-Encoding": "chunked"},
+])
+def test_headers_cannot_change_where_the_request_ends(sites, fetch, headers):
+    target, _ = sites
+    assert "eader" in fetch(target.url + "/page", target.url, headers)["error"]
+    assert target.seen == []
+
+
+def test_a_correct_content_length_is_sent(sites, fetch):
+    target, _ = sites
+    assert fetch(target.url + "/page", target.url, {"Content-Length": "0"})["status_code"] == 200
 
 
 def test_headers_are_checked_again_on_a_redirect(sites, fetch):

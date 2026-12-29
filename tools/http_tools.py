@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 from bs4 import BeautifulSoup
 
-from ..scope import join_url, requested_urls
+from ..scope import join_url, malformed_headers, requested_urls
 
 
 MAX_BODY_LENGTH = 5000
@@ -31,6 +31,10 @@ async def _make_request(
         return {"error": f"URL out of scope: {url}"}
     if not all(config.is_in_scope(u) for u in requested_urls(url, headers or {})):
         return {"error": "A request header names a site or page out of scope"}
+
+    malformed = malformed_headers(headers or {}, body)
+    if malformed:
+        return {"error": malformed}
 
     if state.request_count >= config.max_requests:
         return {"error": f"Request limit reached ({config.max_requests})"}

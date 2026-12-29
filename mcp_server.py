@@ -19,9 +19,9 @@ from mcp.server.stdio import stdio_server
 from mcp.types import Tool, TextContent
 
 try:
-    from .scope import join_url, requested_urls, split_scope, url_in_scope
+    from .scope import join_url, malformed_headers, requested_urls, split_scope, url_in_scope
 except ImportError:  # started as a script, the way agent.py does it
-    from scope import join_url, requested_urls, split_scope, url_in_scope
+    from scope import join_url, malformed_headers, requested_urls, split_scope, url_in_scope
 
 # ── Config from environment ──────────────────────────────────
 TARGET_URL = os.environ.get("REAPER_TARGET", "")
@@ -277,7 +277,7 @@ def _spend_request(url, headers=None):
 
 
 async def _make_request(method, url, *, headers=None, body=None, content_type=None):
-    refused = _spend_request(url, headers)
+    refused = malformed_headers(headers or {}, body) or _spend_request(url, headers)
     if refused:
         return {"error": refused}
     req_headers = headers or {}
