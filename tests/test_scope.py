@@ -23,6 +23,7 @@ if "reaper" not in sys.modules:
 
 from reaper.config import ScanConfig  # noqa: E402
 from reaper.models import ScanState  # noqa: E402
+from reaper.scope import split_scope  # noqa: E402
 
 
 def _load_mcp_server():
@@ -183,22 +184,22 @@ def sites():
 
 @pytest.fixture(params=["mcp_server", "http_tools"])
 def fetch(request, monkeypatch):
-    """Both request functions: fetch(url, scope)."""
+    """Both request functions: fetch(url, scope, headers=None)."""
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     if request.param == "http_tools":
         pytest.importorskip("httpx")
         http_tools = importlib.import_module("reaper.tools.http_tools")
 
-        def run(url, scope):
-            cfg = ScanConfig(url, allowed_scope=[scope])
-            return asyncio.run(http_tools._make_request("GET", url, config=cfg, state=ScanState(url)))
+        def run(url, scope, headers=None):
+            cfg = ScanConfig(url, allowed_scope=split_scope(scope))
+            return asyncio.run(http_tools._make_request("GET", url, headers=headers, config=cfg, state=ScanState(url)))
         return run
 
     mcp_server = _load_mcp_server()
 
-    def run(url, scope):
+    def run(url, scope, headers=None):
         monkeypatch.setattr(mcp_server, "SCOPE", scope)
-        return asyncio.run(mcp_server._make_request("GET", url))
+        return asyncio.run(mcp_server._make_request("GET", url, headers=headers))
     return run
 
 
@@ -234,6 +235,53 @@ def test_redirect_out_of_path_scope_is_not_followed(sites, fetch):
     result = fetch(target.url + "/up", target.url + "/up")
     assert target.seen == ["/up"]
     assert result["status_code"] == 302
+
+
+# Header values only: every request in these tests goes to 127.0.0.1.
+@pytest.mark.parametrize("name,value", [
+    ("Host", "other.test"),
+    ("hOST ", "other.test"),
+    ("Host", "other.test:{port}"),
+    ("Host", "127.0.0.1:1"),
+    ("Host", "127.0.0.1:{port}, other.test"),
+    ("Host", ""),
+    ("X-Forwarded-Host", "127.0.0.1, other.test"),
+    ("X_Forwarded_Host", "other.test"),
+    ("Forwarded", 'for=127.0.0.1;Host="other.test"'),
+    ("X-Original-URL", "http://other.test/"),
+    ("X-Rewrite-URL", "/private"),
+    ("Destination", "/in/../private"),
+])
+def test_header_naming_something_out_of_scope_is_refused(sites, fetch, name, value):
+    target, _ = sites
+    value = value.format(port=target.server.server_port)
+    result = fetch(target.url + "/in", target.url + "/in", {name: value})
+    assert "out of scope" in result["error"]
+    assert target.seen == []
+
+
+@pytest.mark.parametrize("headers", [
+    {"Host": "127.0.0.1"},
+    {"Host": "Named.test:{port}"},
+    {"X-Forwarded-Host": "named.test", "Forwarded": "for=192.0.2.1;host=named.test"},
+    {"X-Original-URL": "/page"},
+    {"Origin": "https://other.test", "Referer": "https://other.test/", "X-Test": "host=other.test"},
+])
+def test_other_headers_are_sent(sites, fetch, headers):
+    target, _ = sites
+    port = target.server.server_port
+    headers = {k: v.format(port=port) for k, v in headers.items()}
+    result = fetch(target.url + "/page", f"{target.url},http://named.test:{port}", headers)
+    assert result["status_code"] == 200
+    assert target.seen == ["/page"]
+
+
+def test_headers_are_checked_again_on_a_redirect(sites, fetch):
+    target, _ = sites
+    named = f"http://named.test:{target.server.server_port}/in"
+    result = fetch(target.url + "/in", f"{target.url},{named}", {"Host": "named.test"})
+    assert target.seen == ["/in"]
+    assert "out of scope" in result["redirect_not_followed"]
 
 
 @pytest.mark.parametrize("where", ["mcp_server", "analysis_tools"])

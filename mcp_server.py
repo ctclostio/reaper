@@ -19,9 +19,9 @@ from mcp.server.stdio import stdio_server
 from mcp.types import Tool, TextContent
 
 try:
-    from .scope import join_url, split_scope, url_in_scope
+    from .scope import join_url, requested_urls, split_scope, url_in_scope
 except ImportError:  # started as a script, the way agent.py does it
-    from scope import join_url, split_scope, url_in_scope
+    from scope import join_url, requested_urls, split_scope, url_in_scope
 
 # ── Config from environment ──────────────────────────────────
 TARGET_URL = os.environ.get("REAPER_TARGET", "")
@@ -262,11 +262,13 @@ def _outdated_tls_version(host, port):
         return None
 
 
-def _spend_request(url):
+def _spend_request(url, headers=None):
     """Take one request from the budget. Returns why it may not be sent, or None."""
     global request_count
     if not is_in_scope(url):
         return f"URL out of scope: {url}"
+    if not all(is_in_scope(u) for u in requested_urls(url, headers or {})):
+        return "A request header names a site or page out of scope"
     if request_count >= MAX_REQUESTS:
         return f"Request limit reached ({MAX_REQUESTS})"
     request_count += 1
@@ -275,7 +277,7 @@ def _spend_request(url):
 
 
 async def _make_request(method, url, *, headers=None, body=None, content_type=None):
-    refused = _spend_request(url)
+    refused = _spend_request(url, headers)
     if refused:
         return {"error": refused}
     req_headers = headers or {}
@@ -295,7 +297,7 @@ async def _make_request(method, url, *, headers=None, body=None, content_type=No
             result["set_cookies"] = set_cookies
             if req is None:
                 break
-            refused = f"More than {MAX_REDIRECTS} redirects" if hops >= MAX_REDIRECTS else _spend_request(req.full_url)
+            refused = f"More than {MAX_REDIRECTS} redirects" if hops >= MAX_REDIRECTS else _spend_request(req.full_url, headers)
             if refused:
                 result["redirect_not_followed"] = refused
                 break

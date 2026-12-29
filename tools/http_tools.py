@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 from bs4 import BeautifulSoup
 
-from ..scope import join_url
+from ..scope import join_url, requested_urls
 
 
 MAX_BODY_LENGTH = 5000
@@ -29,6 +29,8 @@ async def _make_request(
     """Single chokepoint for all HTTP requests. Enforces scope and limits."""
     if not config.is_in_scope(url):
         return {"error": f"URL out of scope: {url}"}
+    if not all(config.is_in_scope(u) for u in requested_urls(url, headers or {})):
+        return {"error": "A request header names a site or page out of scope"}
 
     if state.request_count >= config.max_requests:
         return {"error": f"Request limit reached ({config.max_requests})"}
@@ -63,6 +65,9 @@ async def _make_request(
                 next_url = str(resp.next_request.url)
                 if not config.is_in_scope(next_url):
                     refused = f"URL out of scope: {next_url}"
+                    break
+                if not all(config.is_in_scope(u) for u in requested_urls(next_url, headers or {})):
+                    refused = "A request header names a site or page out of scope"
                     break
                 if state.request_count >= config.max_requests:
                     refused = f"Request limit reached ({config.max_requests})"

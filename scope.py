@@ -10,6 +10,11 @@ from urllib.parse import unquote, urljoin, urlsplit
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _MAX_DECODES = 8
 
+# Servers and proxies can pick the site, or the page on it, from these instead of the URL.
+_HOST_HEADERS = {"host", "x-host", "x-original-host", "x-forwarded-host", "x-forwarded-server",
+                 "x-http-host-override"}
+_URL_HEADERS = {"x-original-url", "x-rewrite-url", "destination"}
+
 
 def split_scope(value: str) -> list[str]:
     """Split a comma-joined scope list, keeping commas that are part of a URL."""
@@ -27,6 +32,36 @@ def join_url(base: str, ref: str) -> str:
 def url_in_scope(url: str, scope: list[str]) -> bool:
     """True if url is on the same scheme, host and port as a scope entry and under its path."""
     return any(_matches(url, entry) for entry in scope)
+
+
+def requested_urls(url: str, headers: dict) -> list[str]:
+    """The URL and every other one the headers could turn the request into.
+
+    All of them have to be in scope. A header that cannot be read gives "", which never is."""
+    hosts, paths = [], []
+    for name, value in headers.items():
+        name, value = str(name).strip().lower().replace("_", "-"), str(value)
+        if name in _HOST_HEADERS:
+            hosts += value.split(",")
+        elif name == "forwarded":
+            hosts += re.findall(r'host\s*=\s*("[^"]*"?|[^;,]*)', value, flags=re.I)
+        elif name in _URL_HEADERS:
+            paths.append(value.strip())
+    sites = [url] + [_with_host(url, host.strip().strip('"')) for host in hosts]
+    return sites + [join_url(site, path) if site and path else "" for site in sites for path in paths]
+
+
+def _with_host(url: str, host: str) -> str:
+    """url with another host. The port stays: it is the one the request connects to."""
+    match = re.fullmatch(r"([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?", host)
+    try:
+        parts = urlsplit(url)
+        port = parts.port or _DEFAULT_PORTS[parts.scheme]
+    except (ValueError, KeyError):
+        return ""
+    if not match or (match[2] and int(match[2]) != port):
+        return ""
+    return parts._replace(netloc=f"{match[1]}:{port}").geturl()
 
 
 def _origin(parts):
