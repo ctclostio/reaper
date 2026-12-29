@@ -176,7 +176,8 @@ class _Site:
 @pytest.fixture
 def sites():
     other = _Site({})
-    target = _Site({"/out": other.url + "/landed", "/hop": "/out", "/in": "/page", "/up": "/app/../private"})
+    target = _Site({"/out": other.url + "/landed", "/hop": "/out", "/in": "/page", "/up": "/app/../private",
+                    "/fragment": "/page#/../private#x"})
     yield target, other
     target.close()
     other.close()
@@ -300,6 +301,16 @@ def test_headers_are_checked_again_on_a_redirect(sites, fetch):
     result = fetch(target.url + "/in", f"{target.url},{named}", {"Host": "named.test"})
     assert target.seen == ["/in"]
     assert "out of scope" in result["redirect_not_followed"]
+
+
+@pytest.mark.parametrize("path,seen", [
+    ("/page#/../private#x", ["/page"]),
+    ("/fragment", ["/fragment", "/page"]),
+])
+def test_only_the_checked_part_of_a_url_is_sent(sites, fetch, path, seen):
+    target, _ = sites
+    assert fetch(target.url + path, f"{target.url}/page,{target.url}/fragment")["status_code"] == 200
+    assert target.seen == seen
 
 
 @pytest.mark.parametrize("where", ["mcp_server", "analysis_tools"])

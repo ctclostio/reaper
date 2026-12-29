@@ -135,6 +135,11 @@ def _is_trace_echo(result):
         or result["body"].startswith("TRACE "))
 
 
+def _without_fragment(url):
+    """The part of a URL that is sent. urllib looks for its end at the last "#", not at the first."""
+    return url.split("#", 1)[0]
+
+
 class _RedirectRecorder(urllib.request.HTTPRedirectHandler):
     """Notes where a redirect leads instead of following it.
 
@@ -143,7 +148,7 @@ class _RedirectRecorder(urllib.request.HTTPRedirectHandler):
     """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        req.redirect = super().redirect_request(req, fp, code, msg, headers, newurl)
+        req.redirect = super().redirect_request(req, fp, code, msg, headers, _without_fragment(newurl))
         return None  # urllib then hands back the redirect response itself
 
 
@@ -277,6 +282,7 @@ def _spend_request(url, headers=None):
 
 
 async def _make_request(method, url, *, headers=None, body=None, content_type=None):
+    url = _without_fragment(url)
     refused = malformed_headers(headers or {}, body) or _spend_request(url, headers)
     if refused:
         return {"error": refused}
