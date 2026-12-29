@@ -231,6 +231,28 @@ def test_stopped_phase_leaves_no_server_behind(tmp_path, fake_cli, monkeypatch, 
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs setitimer")
+def test_second_ctrl_c_does_not_leave_the_cli_running(tmp_path, fake_cli):
+    fake_cli("import os, signal\n"
+             "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+             "(phase_dir / 'pid').write_text(str(os.getpid()))\n"
+             "time.sleep(60)")
+    presses = []
+
+    def ctrl_c(*_):
+        presses.append(1)
+        if len(presses) == 2:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGALRM, ctrl_c)
+    signal.setitimer(signal.ITIMER_REAL, 1.5, 0.5)
+    start = time.time()
+    assert run_phase(tmp_path).problems == ["recon phase: interrupted"]
+    assert len(presses) == 2 and time.time() - start < 4
+    assert not running((tmp_path / "work" / "pid").read_text())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs setitimer")
 def test_ctrl_c_ends_the_scan_but_keeps_its_findings(tmp_path, fake_cli, monkeypatch):
     monkeypatch.setattr(agent.tempfile, "tempdir", str(tmp_path))
     calls = fake_cli(record(finding()) + "\nsys.stdout.flush(); time.sleep(60)")

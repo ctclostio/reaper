@@ -65,6 +65,36 @@ def parse_severity(value: str) -> Severity:
         return Severity.INFO
 
 
+# Runs beside the AI CLI and stops it when Reaper itself is gone, however that
+# happened: the CLI has a session of its own, so neither a closed terminal nor a
+# killed Reaper would end it. Reads the CLI's process group, then waits for
+# "done" or for the pipe to close.
+_GUARD = """
+import os, signal, sys, time
+group = sys.stdin.readline().strip()
+if group and not sys.stdin.read():
+    try:
+        os.killpg(int(group), signal.SIGTERM)
+        for _ in range(50):
+            time.sleep(0.1)
+            os.killpg(int(group), 0)
+        os.killpg(int(group), signal.SIGKILL)
+    except OSError:
+        pass  # nothing left to stop
+"""
+
+
+def start_guard() -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, "-I", "-c", _GUARD],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        start_new_session=True,
+    )
+
+
 def stop_cli(proc: subprocess.Popen) -> None:
     """Stop the AI CLI and the MCP server it started, which would go on sending requests."""
     if os.name == "nt":
@@ -72,35 +102,44 @@ def stop_cli(proc: subprocess.Popen) -> None:
         proc.kill()
     else:
         # The CLI leads its own process group; let it stop its server first
-        for sig, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, None)):
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        finally:  # also when a second Ctrl-C ends the wait
             try:
-                os.killpg(proc.pid, sig)
+                os.killpg(proc.pid, signal.SIGKILL)
             except OSError:  # nothing left to stop
-                break
-            try:
-                proc.wait(timeout=grace)
-            except subprocess.TimeoutExpired:
                 pass
     proc.wait()
 
 
 def run_cli(cmd: list[str], cwd: str, timeout: float) -> subprocess.CompletedProcess:
-    """Run the AI CLI. On a timeout or Ctrl-C, leave none of its processes behind."""
-    with subprocess.Popen(
-        cmd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        encoding="utf-8",
-        errors="replace",
-        cwd=cwd,
-        start_new_session=os.name != "nt",
-    ) as proc:
-        try:
-            stdout, stderr = proc.communicate(timeout=timeout)
-        except BaseException:
-            stop_cli(proc)
-            raise
+    """Run the AI CLI. Whether it times out or Reaper is stopped, leave none of its processes behind."""
+    guard = start_guard() if os.name != "nt" else None
+    try:
+        with subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+            cwd=cwd,
+            start_new_session=os.name != "nt",
+        ) as proc:
+            try:
+                if guard:
+                    guard.stdin.write(f"{proc.pid}\n")
+                    guard.stdin.flush()
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except BaseException:
+                stop_cli(proc)
+                raise
+    finally:
+        if guard:
+            guard.communicate("\ndone")
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 

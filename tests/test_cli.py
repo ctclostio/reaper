@@ -1,8 +1,11 @@
 """CLI tests. A stand-in `claude` that fails is put on PATH, so nothing is ever scanned."""
 
 import os
+import select
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -29,6 +32,7 @@ def reaper(tmp_path):
         return subprocess.run([sys.executable, "-m", "reaper", *args], cwd=packages, env=env,
                               input=stdin, capture_output=True, text=True, timeout=60)
 
+    run.packages, run.env = packages, env
     return run
 
 
@@ -135,3 +139,61 @@ def test_target_that_never_answers_is_not_reported_as_clean(reaper, tmp_path):
     assert "SCAN INCOMPLETE" in result.stdout
     assert "answered none of the requests, so the target was not tested" in result.stdout
     assert list(output.iterdir()) == []
+
+
+def alive(pid):
+    ps = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return ps.stdout.strip() != "" and not ps.stdout.startswith("Z")
+
+
+def wait_until(condition, seconds=20):
+    deadline = time.time() + seconds
+    while not condition() and time.time() < deadline:
+        time.sleep(0.05)
+    return condition()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a pseudo-terminal")
+@pytest.mark.parametrize("how", ["close the terminal", signal.SIGTERM, signal.SIGKILL])
+def test_nothing_goes_on_scanning_when_reaper_is_gone(reaper, tmp_path, how):
+    import pty
+
+    # A stand-in CLI whose server, like one in the middle of a batch, is slow to stop
+    pids = tmp_path / "pids"
+    cli = tmp_path / "bin" / "claude"
+    cli.write_text(f"#!/bin/sh\n(trap '' TERM HUP; exec sleep 60) &\necho $$ $! > '{pids}.tmp'\n"
+                   f"mv '{pids}.tmp' '{pids}'\nwait\n")
+    terminal, tty = pty.openpty()
+    # A session leader with this terminal, as if started in a terminal window
+    code = ("import fcntl, runpy, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); "
+            "sys.argv[:] = ['reaper', sys.argv[1], '--output', sys.argv[2]]; "
+            "runpy.run_module('reaper', run_name='__main__')")
+    proc = subprocess.Popen([sys.executable, "-c", code, TARGET, str(tmp_path / "reports")], cwd=reaper.packages,
+                            env=reaper.env, stdin=tty, stdout=tty, stderr=tty, start_new_session=True)
+    os.close(tty)
+    started = []
+    try:
+        os.write(terminal, b"y\n")
+
+        def cli_started():
+            while select.select([terminal], [], [], 0)[0]:
+                os.read(terminal, 4096)
+            return pids.exists()
+
+        assert wait_until(cli_started)
+        started = [int(pid) for pid in pids.read_text().split()]
+        assert all(map(alive, started))
+        if how == "close the terminal":
+            os.close(terminal)
+            terminal = None
+        else:
+            proc.send_signal(how)
+        proc.wait(timeout=20)
+        assert wait_until(lambda: not any(map(alive, started)))
+    finally:
+        if terminal is not None:
+            os.close(terminal)
+        proc.kill()
+        proc.wait()
+        for pid in filter(alive, started):
+            os.kill(pid, signal.SIGKILL)
